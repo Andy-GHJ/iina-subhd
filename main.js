@@ -718,7 +718,7 @@
     var sql = "SELECT value FROM meta WHERE key='version';" +
       "SELECT name, hex(encrypted_value), hex(value), expires_utc FROM cookies WHERE host_key IN ('" +
       hosts.join("','") + "') ORDER BY length(host_key) DESC;";
-    return utils.exec("/usr/bin/sqlite3", ["-batch", "-noheader", "-separator", "\t", uri, sql]).then(function (result) {
+    return utils.exec("/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-noheader", "-separator", "\t", uri, sql]).then(function (result) {
       if (!result || result.status !== 0) return null;
       var lines = String(result.stdout || "").split(/\r?\n/).filter(Boolean);
       var version = parseInt(lines.shift(), 10) || 0;
@@ -726,13 +726,24 @@
     });
   }
 
+  // IINA runs helpers without $HOME, so fall back to the account database.
+  async function homeDirectory() {
+    try {
+      var resolved = String(utils.resolvePath("~") || "");
+      if (/^\/(?:Users|var|private)\//.test(resolved) && resolved.indexOf("~") === -1) return resolved.replace(/\/+$/, "");
+    } catch (_) { /* try the shell below */ }
+    var result = await utils.exec("/bin/sh", ["-c",
+      'if [ -n "$HOME" ]; then printf %s "$HOME"; else eval "printf %s ~$(/usr/bin/id -un)"; fi']);
+    var home = result && result.status === 0 ? String(result.stdout || "").trim() : "";
+    if (!/^\/[^\x00\n]+$/.test(home) || /~/.test(home)) throw new Error("无法确定用户目录");
+    return home.replace(/\/+$/, "");
+  }
+
   async function chromeCookies(site) {
     var host = /^https:\/\/([^/:?#]+)/i.exec(site)[1].toLowerCase();
-    var homeResult = await utils.exec("/bin/sh", ["-c", 'printf %s "$HOME"']);
-    var home = homeResult && homeResult.status === 0 ? String(homeResult.stdout || "") : "";
-    if (!/^\//.test(home)) throw new Error("无法确定用户目录");
+    var home = await homeDirectory();
     var listing = await utils.exec("/bin/ls", ["-1", home + CHROME_DIR]);
-    if (!listing || listing.status !== 0) throw new Error("没有找到 Chrome 数据目录");
+    if (!listing || listing.status !== 0) throw new Error("没有找到 Chrome 数据目录 " + home + CHROME_DIR);
     var profiles = String(listing.stdout || "").split(/\r?\n/).filter(function (name) {
       return name === "Default" || /^Profile \d+$/.test(name);
     }).sort(function (left, right) { return left === "Default" ? -1 : right === "Default" ? 1 : 0; });
@@ -741,7 +752,9 @@
       if (!data || !data.rows.length) continue;
       if (!chromeKeyCache) {
         // macOS asks the user once whether IINA may read this Keychain item.
-        var secret = await utils.exec("/usr/bin/security", ["find-generic-password", "-w", "-s", "Chrome Safe Storage"]);
+        // Provide HOME so security finds the login keychain.
+        var secret = await utils.exec("/bin/sh", ["-c",
+          'HOME="$1" exec /usr/bin/security find-generic-password -w -s "Chrome Safe Storage"', "subhd-keychain", home]);
         if (!secret || secret.status !== 0) throw new Error("没有获得读取 Chrome 钥匙串项目的授权");
         chromeKeyCache = chromeKey(String(secret.stdout || "").replace(/\r?\n$/, ""));
       }
@@ -749,6 +762,7 @@
       var now = (Date.now() + 11644473600000) * 1000;
       var seen = {};
       var cookies = [];
+      var skipped = 0;
       data.rows.forEach(function (row) {
         if (row.length < 4 || seen[row[0]]) return;
         var expires = Number(row[3]) || 0;
@@ -759,10 +773,12 @@
             seen[row[0]] = true;
             cookies.push({ name: row[0], value: value });
           }
-        } catch (_) { /* skip a value Chrome stored in an unknown format */ }
+        } catch (_) { skipped += 1; }
       });
+      if (skipped) console.warn("SubHD 跳过了 " + skipped + " 个无法解密的 Chrome Cookie");
       if (cookies.length) return cookies;
     }
+    console.warn("SubHD 没有在 Chrome 中找到 " + host + " 的 Cookie");
     return [];
   }
 
