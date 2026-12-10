@@ -257,7 +257,10 @@ test('complete download uses JSON and the same anonymous session, with no previe
   assert.equal(new Set(jars).size, 1);
   assert.equal(fs.existsSync(jars[0]), false);
   for (const request of requests.filter(c => c.args.includes('--data'))) {
-    assert.equal(request.args[request.args.indexOf('--data') + 1], '{"sid":"Ab12"}');
+    const body = JSON.parse(request.args[request.args.indexOf('--data') + 1]);
+    assert.equal(body.sid, 'Ab12');
+    if (request.args.at(-1).endsWith('/api/sub/down')) assert.equal(typeof body.timeZone, 'string');
+    else assert.deepEqual(Object.keys(body), ['sid']);
     assert.ok(request.args.includes('Content-Type: application/json'));
   }
   // Simulate IINA clearing the download session on exit. The saved subtitle
@@ -487,4 +490,34 @@ test('switching movies mid-download keeps archive matching and saving tied to th
 test('preferences page declares UTF-8 so IINA does not render Chinese text as mojibake', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'preferences.html'), 'utf8');
   assert.match(html.slice(0, 1024), /<meta\s+charset=["']?utf-8["']?/i);
+});
+
+test('cookies from a verified browser seed the session jar and never appear in command arguments', async t => {
+  const jars = [];
+  const app = runtime({ preferences: { cookie: 'Cookie: sess=abc123; wechat_gate=ok%3D1; bad name=x; =y' } });
+  t.after(app.cleanup);
+  const original = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/curl') jars.push(fs.readFileSync(args[args.indexOf('--cookie') + 1], 'utf8'));
+    return original(binary, args);
+  };
+  await app.provider.download(item);
+  assert.match(jars[0], /^subhd\.tv\tFALSE\t\/\tTRUE\t0\tsess\tabc123$/m);
+  assert.match(jars[0], /^subhd\.tv\tFALSE\t\/\tTRUE\t0\twechat_gate\tok%3D1$/m);
+  assert.doesNotMatch(jars[0], /bad name|\ty$/);
+  for (const call of app.calls.filter(c => c.type === 'exec')) {
+    assert.ok(!call.args.some(arg => String(arg).includes('abc123')));
+  }
+});
+
+test('a rejected cookie explains that it may have expired', async t => {
+  const app = runtime({ preferences: { cookie: 'sess=abc123' } });
+  t.after(app.cleanup);
+  const original = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await original(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /Cookie 可能已过期/);
 });
