@@ -35,11 +35,13 @@ The plugin preferences default to `https://subhd.tv` as the primary site and `ht
 
 SubHD sometimes requires a human check or WeChat verification before downloading. Verification lasts about 30 days and applies only to the browser that completed it. The plugin can reuse Chrome's verification:
 
-1. In the plugin preferences, enable **从 Chrome 读取 SubHD 验证** (read SubHD verification from Chrome).
+1. In the plugin preferences, enable **从 Chrome 读取 SubHD 验证** (read SubHD verification from Chrome), then allow IINA under System Settings → Privacy & Security → Full Disk Access and restart IINA.
 2. In Chrome, open any SubHD subtitle page, click the download button and complete the verification.
 3. Download the subtitle in IINA. The first time, macOS asks whether to allow access to "Chrome Safe Storage" in the Keychain; choose Always Allow.
 
 The plugin reads only SubHD-domain cookies, uses them only for that download, and never stores or logs them. Without Chrome, you can paste a verified browser's SubHD cookie into the preferences instead.
+
+If you prefer not to grant Full Disk Access, enable **通过 Chrome 下载** (download through Chrome) instead: in Chrome, turn on View → Developer → Allow JavaScript from Apple Events, and allow IINA to control Chrome when asked. Chrome then fetches the download link with its own session and may briefly open a background tab.
 
 ## Development
 
