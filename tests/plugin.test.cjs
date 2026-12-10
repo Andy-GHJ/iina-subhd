@@ -675,6 +675,8 @@ test('Chrome download asks the user\'s Chrome for the link and skips the direct 
   assert.equal(fs.readFileSync(paths[0], 'utf8'), SRT);
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].slice(2, 4), ['https://subhd.tv/a/Ab12', 'https://subhd.tv']);
+  assert.match(seen[0][1], /starts with \(siteURL & "\/"\)/);
+  assert.match(seen[0][1], /com\.colliderli\.iina" to activate/);
   assert.ok(!app.calls.some(c => c.binary === '/usr/bin/curl'));
   assert.equal(app.calls.find(c => c.type === 'download').url, 'https://dl.subhd.tv/x/subtitle.srt');
 });
@@ -685,7 +687,7 @@ test('the scripts run in Chrome make the same requests as SubHD\'s page', async 
   t.after(app.cleanup);
   const seen = osascriptExec(app, { error: 'chrome-not-running' });
   await app.provider.download(item);
-  const [prepareJS, downJS] = seen[0].slice(4, 6);
+  const [prepareJS, downJS, fullJS] = seen[0].slice(4, 7);
   const requests = [];
   const sandbox = (responses) => ({
     JSON, Intl,
@@ -703,6 +705,11 @@ test('the scripts run in Chrome make the same requests as SubHD\'s page', async 
   assert.deepEqual(requests.map(r => [r.method, r.url, r.async]), [
     ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/down', false]]);
   assert.deepEqual(JSON.parse(requests[0].body), { sid: 'Ab12' });
+  const full = JSON.parse(vm.runInNewContext(fullJS, sandbox([{ success: true, url: '/down/Ab12' }, '<html>', { success: true, pass: true, url: 'https://dl.subhd.tv/b.srt' }])));
+  assert.equal(full.body.url, 'https://dl.subhd.tv/b.srt');
+  assert.deepEqual(requests.slice(3).map(r => [r.method, r.url, r.async]), [
+    ['POST', '/api/sub/prepare-download', false], ['GET', '/down/Ab12', false], ['POST', '/api/sub/down', false]]);
+  assert.equal(JSON.parse(requests[5].body).sid, 'Ab12');
   const body = JSON.parse(requests[2].body);
   assert.equal(body.sid, 'Ab12');
   assert.equal(body.turnstileToken, '');

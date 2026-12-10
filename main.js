@@ -1036,7 +1036,28 @@
     "  set siteURL to item 2 of argv",
     "  set prepareJS to item 3 of argv",
     "  set downJS to item 4 of argv",
+    "  set fullJS to item 5 of argv",
     "  if application \"Google Chrome\" is not running then return \"{\\\"error\\\":\\\"chrome-not-running\\\"}\"",
+    // Silent path: reuse a SubHD tab that is already open, without
+    // switching tabs, windows or apps.
+    "  tell application \"Google Chrome\"",
+    "    repeat with w in windows",
+    "      repeat with t in tabs of w",
+    "        if (URL of t) starts with (siteURL & \"/\") and not (loading of t) then",
+    "          return execute t javascript fullJS",
+    "        end if",
+    "      end repeat",
+    "    end repeat",
+    "  end tell",
+    "  set downloaded to my openAndRun(detailURL, siteURL, prepareJS, downJS)",
+    // Opening a tab can bring Chrome forward; hand focus back to IINA.
+    "  try",
+    "    tell application id \"com.colliderli.iina\" to activate",
+    "  end try",
+    "  return downloaded",
+    "end run",
+    "",
+    "on openAndRun(detailURL, siteURL, prepareJS, downJS)",
     "  tell application \"Google Chrome\"",
     "    if (count of windows) = 0 then make new window",
     "    set w to front window",
@@ -1071,7 +1092,7 @@
     "      error errMsg number errNum",
     "    end try",
     "  end tell",
-    "end run",
+    "end openAndRun",
   ].join("\n");
 
   function chromePrepareScript(sid) {
@@ -1081,6 +1102,24 @@
       "var d=JSON.parse(x.responseText);" +
       "if(d&&d.success===true&&/^\\/down\\/[A-Za-z0-9]+$/.test(d.url||''))return d.url;" +
       "return JSON.stringify({step:'prepare',status:x.status,body:d});" +
+      "}catch(e){return JSON.stringify({error:'script',message:String(e)});}})()";
+  }
+
+  // Runs the whole sequence in an already open SubHD tab. The /down page is
+  // requested too, as a visit to it is part of SubHD's normal flow.
+  function chromeFullScript(sid) {
+    return "(function(){try{" +
+      "var x=new XMLHttpRequest();x.open('POST','/api/sub/prepare-download',false);" +
+      "x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({sid:" + JSON.stringify(sid) + "}));" +
+      "var d=JSON.parse(x.responseText);" +
+      "if(!(d&&d.success===true&&/^\\/down\\/[A-Za-z0-9]+$/.test(d.url||'')))" +
+      "return JSON.stringify({step:'prepare',status:x.status,body:d});" +
+      "var g=new XMLHttpRequest();g.open('GET',d.url,false);g.send();" +
+      "var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}" +
+      "var y=new XMLHttpRequest();y.open('POST','/api/sub/down',false);" +
+      "y.setRequestHeader('Content-Type','application/json');" +
+      "y.send(JSON.stringify({sid:" + JSON.stringify(sid) + ",turnstileToken:'',timeZone:tz}));" +
+      "return JSON.stringify({step:'down',status:y.status,body:JSON.parse(y.responseText)});" +
       "}catch(e){return JSON.stringify({error:'script',message:String(e)});}})()";
   }
 
@@ -1102,7 +1141,7 @@
   // message tells the user what to do.
   async function chromeDownloadURL(site, detailPath, sid) {
     var result = await utils.exec("/usr/bin/osascript", ["-e", CHROME_APPLESCRIPT,
-      absoluteURL(site, detailPath), site, chromePrepareScript(sid), chromeDownScript(sid)]);
+      absoluteURL(site, detailPath), site, chromePrepareScript(sid), chromeDownScript(sid), chromeFullScript(sid)]);
     var stderr = String((result && result.stderr) || "");
     if (!result || result.status !== 0) {
       if (/-1743|not authori[sz]ed|未获得授权|不允许/i.test(stderr)) {
