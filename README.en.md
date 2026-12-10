@@ -31,6 +31,23 @@ If the video directory is not writable, the plugin displays a warning and keeps 
 
 The plugin preferences default to `https://subhd.tv` as the primary site and `https://subhd.me` as the fallback. Leave the fallback empty to disable it.
 
+### When downloads require verification
+
+SubHD sometimes requires a human check or WeChat verification before downloading. Verification lasts about 30 days and applies only to the browser that completed it. The plugin can reuse that browser's session:
+
+1. In your browser, open any SubHD subtitle page, click the download button and complete the verification.
+2. Paste the browser's SubHD cookie into the **SubHD Cookie** field in the plugin preferences.
+
+The easiest way to copy the cookie is a bookmarklet. Create a bookmark with any name and use this whole line as its URL (its messages are in Chinese):
+
+```text
+javascript:(()=>{if(!/(^|\.)subhd(tw)?\.[a-z]+$/.test(location.hostname)){alert('请先打开 SubHD 页面再点这个书签');return}const c=document.cookie;if(!c){alert('没有读到 Cookie，可能是 HttpOnly。请改用开发者工具复制。');return}navigator.clipboard.writeText(c).then(()=>alert('已复制 SubHD Cookie，粘贴到 IINA 插件设置的“SubHD Cookie”即可'),()=>prompt('请手动复制下面的 Cookie：',c))})()
+```
+
+Click the bookmark on a SubHD page to copy the cookie to the clipboard. If it reports no cookie, or downloads still ask for verification, copy it from Chrome DevTools instead: press ⌥⌘I, open Network, reload, select the first request and copy the `cookie` value under Request Headers.
+
+The cookie works like a login credential. Do not share it.
+
 ## Development
 
 Requires macOS and Node.js 22 or later. No npm dependencies.

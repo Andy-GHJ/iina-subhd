@@ -31,6 +31,23 @@ https://github.com/Andy-GHJ/iina-subhd
 
 插件偏好设置默认主站为 `https://subhd.tv`，备用站为 `https://subhd.me`。备用站留空可关闭回退。
 
+### 下载需要验证时
+
+SubHD 有时要求先完成人机验证或微信公众号验证才能下载。验证有效期约 30 天，只对完成验证的浏览器有效。插件可以沿用这个浏览器的会话：
+
+1. 在浏览器中打开任意 SubHD 字幕页，点击“下载字幕文件”并完成验证。
+2. 把浏览器里 SubHD 的 Cookie 粘贴到插件偏好设置的 **SubHD Cookie** 中。
+
+复制 Cookie 最简单的方法是用书签小工具。新建一个书签，名称随意，例如“复制 SubHD Cookie”，网址填下面整行：
+
+```text
+javascript:(()=>{if(!/(^|\.)subhd(tw)?\.[a-z]+$/.test(location.hostname)){alert('请先打开 SubHD 页面再点这个书签');return}const c=document.cookie;if(!c){alert('没有读到 Cookie，可能是 HttpOnly。请改用开发者工具复制。');return}navigator.clipboard.writeText(c).then(()=>alert('已复制 SubHD Cookie，粘贴到 IINA 插件设置的“SubHD Cookie”即可'),()=>prompt('请手动复制下面的 Cookie：',c))})()
+```
+
+在 SubHD 页面上点这个书签，Cookie 就会复制到剪贴板。如果提示没有读到 Cookie，或者粘贴后仍然提示需要验证，可以改用开发者工具复制：在 Chrome 中按 ⌥⌘I，切到“网络（Network）”后刷新页面，点第一个请求，在“请求标头（Request Headers）”里复制 `cookie` 一行的值。
+
+Cookie 相当于登录凭证，请勿分享给他人。
+
 ## 开发
 
 需要 macOS 和 Node.js 22 或更新版本，无 npm 依赖。
