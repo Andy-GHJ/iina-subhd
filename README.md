@@ -49,7 +49,7 @@ node --test tests/plugin.test.cjs
 node scripts/package.cjs
 ```
 
-安装包输出至 `artifacts/`。可选的真实网络验证：`node tests/verify-live.cjs`。
+安装包输出至 `artifacts/`。合并到 main 且 `Info.json` 中的版本号没有对应 Release 时，GitHub Actions 会自动打包并发布 `v<版本号>` Release；如果存在 `.github/release-notes/v<版本号>.md`，会把它用作发布说明。可选的真实网络验证：`node tests/verify-live.cjs`。
 
 ## 许可证
 

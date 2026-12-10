@@ -1,0 +1,65 @@
+name: Release
+
+# Publishes a GitHub Release for the version in Info.json when it has none
+# yet, so IINA's plugin updater (which installs the .iinaplgz from the latest
+# release) sees each version bump merged to main.
+on:
+  push:
+    branches: [main]
+    paths: [Info.json, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: Read version
+        id: version
+        run: echo "version=$(node -p "require('./Info.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '\.iinaplgz$'; then
+            echo "state=complete" >> "$GITHUB_OUTPUT"
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "state=empty" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=missing" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test and package
+        if: steps.existing.outputs.state != 'complete'
+        run: |
+          node --check main.js
+          node --test tests/plugin.test.cjs
+          node scripts/package.cjs
+      - name: Upload to the existing release
+        if: steps.existing.outputs.state == 'empty'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: gh release upload "$TAG" artifacts/*.iinaplgz artifacts/SHA256SUMS --clobber
+      - name: Create the release
+        if: steps.existing.outputs.state == 'missing'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          notes=".github/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$TAG" artifacts/*.iinaplgz artifacts/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "$TAG" --latest "$@"
