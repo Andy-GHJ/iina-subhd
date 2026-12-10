@@ -522,7 +522,7 @@ test('a rejected cookie explains that it may have expired', async t => {
   await assert.rejects(app.provider.download(item), /Cookie 可能已过期/);
 });
 
-function chromeExec(app, { password = 'peanuts', rows, version = 24, securityStatus = 0 } = {}) {
+function chromeExec(app, { password = 'peanuts', rows, version = 24, securityStatus = 0, denyInPlace = false, denyCopy = false } = {}) {
   const crypto = require('node:crypto');
   const key = crypto.pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1');
   const encrypt = (host, value) => {
@@ -539,8 +539,14 @@ function chromeExec(app, { password = 'peanuts', rows, version = 24, securitySta
       const dir = args[3];
       return { status: 0, stdout: `${dir}/Default/Cookies\n${dir}/Profile 1/Cookies\n`, stderr: '' };
     }
+    if (binary === '/bin/sh' && args[2] === 'subhd-copy') {
+      return denyCopy ? { status: 1, stdout: '', stderr: 'cp: Cookies: Operation not permitted' } : { status: 0, stdout: '', stderr: '' };
+    }
+    if (binary === '/usr/bin/sqlite3' && denyInPlace && args.at(-2).includes('immutable=1')) {
+      return { status: 1, stdout: '', stderr: 'Error: unable to open database: authorization denied' };
+    }
     if (binary === '/usr/bin/sqlite3') {
-      const data = args.at(-2).includes('/Default/') ? rows : [];
+      const data = /\/Default\/|chrome-cookies\.db/.test(args.at(-2)) ? rows : [];
       return { status: 0, stdout: `${version}\n` + data.map(([host, name, value, expires = 0]) =>
         [name, encrypt(host, value), '', expires].join('\t')).join('\n'), stderr: '' };
     }
@@ -616,4 +622,34 @@ test('the Chrome profile scan finds Default and numbered profiles, and explains 
   assert.equal(missing.status, 3);
   assert.match(missing.stderr, /No such file/);
   fs.rmSync(dir, { recursive: true });
+});
+
+test('a database macOS will not open in place is read from a private copy that is then removed', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  const seen = chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], denyInPlace: true });
+  const jars = [];
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/curl') jars.push(fs.readFileSync(args[args.indexOf('--cookie') + 1], 'utf8'));
+    return wrapped(binary, args);
+  };
+  await app.provider.download(item);
+  assert.match(jars[0], /\tsess\tabc123$/m);
+  const copy = seen.find(c => c.args[2] === 'subhd-copy');
+  assert.ok(copy.args[4].endsWith('/chrome-cookies.db'));
+  assert.equal(fs.existsSync(copy.args[4]), false);
+});
+
+test('a privacy block tells the user to grant IINA Full Disk Access', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], denyInPlace: true, denyCopy: true });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await wrapped(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /完全磁盘访问权限/);
 });

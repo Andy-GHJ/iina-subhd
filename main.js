@@ -708,9 +708,43 @@
   var CHROME_DIR = "/Library/Application Support/Google/Chrome";
   var chromeKeyCache = null;
 
-  function chromeRows(path, host) {
+  function sqliteURI(path, query) {
+    return "file:" + encodeURI(path).replace(/\?/g, "%3F").replace(/#/g, "%23") + "?" + query;
+  }
+
+  var PRIVACY_DENIED = /authorization denied|operation not permitted|permission denied/i;
+
+  // Reads SubHD rows from one Chrome cookie database. If the system refuses
+  // to open it in place, query a private copy in the plugin's temp folder.
+  async function chromeRows(path, host, tmp) {
     // immutable=1 reads the database even while Chrome holds its lock.
-    var uri = "file:" + encodeURI(path).replace(/\?/g, "%3F").replace(/#/g, "%23") + "?immutable=1";
+    var data = await queryChromeRows(sqliteURI(path, "immutable=1"), path, host);
+    if (data.rows) return data;
+    var copy = tmp + "/chrome-cookies.db";
+    var copied = await utils.exec("/bin/sh", ["-c",
+      'umask 077; /bin/cp "$1" "$2" || exit 1\n' +
+      'for suffix in -wal -journal; do if [ -f "$1$suffix" ]; then /bin/cp "$1$suffix" "$2$suffix" || exit 1; fi; done',
+      "subhd-copy", path, copy]);
+    try {
+      if (!copied || copied.status !== 0) {
+        var reason = String((copied && copied.stderr) || "").trim().slice(0, 200);
+        var error = new Error("无法读取 Chrome Cookie 数据库：" + (reason || data.error));
+        error.privacy = PRIVACY_DENIED.test(reason + " " + data.error);
+        throw error;
+      }
+      var fromCopy = await queryChromeRows(sqliteURI(copy, "mode=ro"), copy, host);
+      if (fromCopy.rows) return fromCopy;
+      var failure = new Error("无法读取 Chrome Cookie 数据库：" + fromCopy.error);
+      failure.privacy = PRIVACY_DENIED.test(fromCopy.error + " " + data.error);
+      throw failure;
+    } finally {
+      ["", "-wal", "-journal"].forEach(function (suffix) {
+        if (file.exists(copy + suffix)) file.delete(copy + suffix);
+      });
+    }
+  }
+
+  function queryChromeRows(uri, path, host) {
     var hosts = [host, "." + host];
     var parent = host.replace(/^www\./, "");
     if (parent !== host) hosts.push(parent, "." + parent);
@@ -719,8 +753,9 @@
       hosts.join("','") + "') ORDER BY length(host_key) DESC;";
     return utils.exec("/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-noheader", "-separator", "\t", uri, sql]).then(function (result) {
       if (!result || result.status !== 0) {
-        console.warn("SubHD 无法读取 Chrome Cookie 数据库 " + path + "：" + String((result && result.stderr) || "").trim().slice(0, 200));
-        return null;
+        var reason = String((result && result.stderr) || "").trim().slice(0, 200);
+        console.warn("SubHD 无法读取 Chrome Cookie 数据库 " + path + "：" + reason);
+        return { error: reason };
       }
       var lines = String(result.stdout || "").split(/\r?\n/).filter(Boolean);
       var version = parseInt(lines.shift(), 10) || 0;
@@ -741,7 +776,7 @@
     return home.replace(/\/+$/, "");
   }
 
-  async function chromeCookies(site) {
+  async function chromeCookies(site, tmp) {
     var host = /^https:\/\/([^/:?#]+)/i.exec(site)[1].toLowerCase();
     var home = await homeDirectory();
     // List cookie databases of the Default profile first, then "Profile N".
@@ -759,7 +794,7 @@
     }
     var paths = String(listing.stdout || "").split(/\n/).filter(Boolean);
     for (var index = 0; index < paths.length; index += 1) {
-      var data = await chromeRows(paths[index], host);
+      var data = await chromeRows(paths[index], host, tmp);
       if (!data || !data.rows.length) continue;
       if (!chromeKeyCache) {
         // macOS asks the user once whether IINA may read this Keychain item.
@@ -794,17 +829,18 @@
   }
 
   // Chrome (when enabled) first, then the manually pasted cookie.
-  async function sessionCookies(site) {
+  async function sessionCookies(site, tmp) {
     var manual = userCookies();
     var result = { cookies: manual, source: manual.length ? "manual" : "", chromeTried: false };
     var enabled = preferences.get("chromeCookies");
     if (enabled !== true && enabled !== 1 && enabled !== "true") return result;
     result.chromeTried = true;
     try {
-      var cookies = await chromeCookies(site);
+      var cookies = await chromeCookies(site, tmp);
       if (cookies.length) return { cookies: cookies, source: "chrome", chromeTried: true };
     } catch (error) {
       console.warn("SubHD 无法读取 Chrome Cookie：" + errorMessage(error));
+      if (error && error.privacy) result.chromeBlocked = true;
     }
     return result;
   }
@@ -814,6 +850,10 @@
     if (session.cookieSource === "chrome") {
       return "SubHD 仍要求验证。Chrome 中的 SubHD 验证可能已过期，请在 Chrome 打开 " + page +
         " 点击“下载字幕文件”重新完成验证后重试。";
+    }
+    if (session.chromeBlocked && !session.cookies.length) {
+      return "SubHD 要求验证，但 macOS 隐私保护阻止了 IINA 读取 Chrome 的 Cookie。" +
+        "请在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中允许 IINA，重启 IINA 后重试。";
     }
     if (session.chromeTried && !session.cookies.length) {
       return "SubHD 要求验证，但没有从 Chrome 读到 SubHD 的 Cookie（可能未授权读取钥匙串，或尚未在 Chrome 中访问 SubHD）。" +
@@ -995,11 +1035,12 @@
       });
     }
     return execute("/bin/mkdir", ["-m", "700", root], "创建字幕临时目录").then(function () {
-      return sessionCookies(site);
+      return sessionCookies(site, root);
     }).then(function (found) {
       session.cookies = found.cookies;
       session.cookieSource = found.source;
       session.chromeTried = found.chromeTried;
+      session.chromeBlocked = found.chromeBlocked;
       if (session.cookies.length) seedCookieJar(session);
       return sessionRequest(session, data.detailPath, "detail.html");
     }).then(function (html) {
