@@ -483,3 +483,8 @@ test('switching movies mid-download keeps archive matching and saving tied to th
   assert.equal(fs.readFileSync(saved, 'utf8'), SRT);
   assert.equal(fs.existsSync(nextVideo.replace(/\.mkv$/, '.subhd.Ab12.srt')), false);
 });
+
+test('preferences page declares UTF-8 so IINA does not render Chinese text as mojibake', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'preferences.html'), 'utf8');
+  assert.match(html.slice(0, 1024), /<meta\s+charset=["']?utf-8["']?/i);
+});
