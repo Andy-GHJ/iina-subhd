@@ -484,7 +484,9 @@
       var text = file.read(session.root + "/" + output, {});
       var status = parseInt(String((result && result.stdout) || "").trim().slice(-3), 10) || 200;
       if (looksBlocked(text) || verificationRequired(text) || status === 403) {
-        throw new Error(verificationMessage(session));
+        var verification = new Error(verificationMessage(session));
+        verification.verification = true;
+        throw verification;
       }
       if (status >= 400) throw new Error("SubHD 返回 HTTP " + status);
       return text;
@@ -1022,6 +1024,112 @@
     }
   }
 
+  // ---- Optional: let the user's own Chrome request the download link -----
+  // Chrome opens the subtitle page in a background tab and runs the same
+  // requests SubHD's own page script makes, with the user's verified session.
+  // Nothing here solves or bypasses a check: if SubHD still asks for one,
+  // the user is told to finish it in Chrome.
+
+  var CHROME_APPLESCRIPT = [
+    "on run argv",
+    "  set detailURL to item 1 of argv",
+    "  set siteURL to item 2 of argv",
+    "  set prepareJS to item 3 of argv",
+    "  set downJS to item 4 of argv",
+    "  if application \"Google Chrome\" is not running then return \"{\\\"error\\\":\\\"chrome-not-running\\\"}\"",
+    "  tell application \"Google Chrome\"",
+    "    if (count of windows) = 0 then make new window",
+    "    set w to front window",
+    "    set previousIndex to active tab index of w",
+    "    set t to make new tab at end of tabs of w with properties {URL:detailURL}",
+    "    set tabID to id of t",
+    "    set active tab index of w to previousIndex",
+    "    try",
+    "      delay 0.5",
+    "      repeat 150 times",
+    "        if not (loading of t) then exit repeat",
+    "        delay 0.2",
+    "      end repeat",
+    "      set prepared to execute t javascript prepareJS",
+    "      if prepared does not start with \"/down/\" then",
+    "        close t",
+    "        return prepared",
+    "      end if",
+    "      set URL of t to siteURL & prepared",
+    "      delay 0.5",
+    "      repeat 150 times",
+    "        if not (loading of t) then exit repeat",
+    "        delay 0.2",
+    "      end repeat",
+    "      set downloaded to execute t javascript downJS",
+    "      close t",
+    "      return downloaded",
+    "    on error errMsg number errNum",
+    "      try",
+    "        close (first tab of w whose id is tabID)",
+    "      end try",
+    "      error errMsg number errNum",
+    "    end try",
+    "  end tell",
+    "end run",
+  ].join("\n");
+
+  function chromePrepareScript(sid) {
+    return "(function(){try{" +
+      "var x=new XMLHttpRequest();x.open('POST','/api/sub/prepare-download',false);" +
+      "x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({sid:" + JSON.stringify(sid) + "}));" +
+      "var d=JSON.parse(x.responseText);" +
+      "if(d&&d.success===true&&/^\\/down\\/[A-Za-z0-9]+$/.test(d.url||''))return d.url;" +
+      "return JSON.stringify({step:'prepare',status:x.status,body:d});" +
+      "}catch(e){return JSON.stringify({error:'script',message:String(e)});}})()";
+  }
+
+  function chromeDownScript(sid) {
+    return "(function(){try{var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}" +
+      "var x=new XMLHttpRequest();x.open('POST','/api/sub/down',false);" +
+      "x.setRequestHeader('Content-Type','application/json');" +
+      "x.send(JSON.stringify({sid:" + JSON.stringify(sid) + ",turnstileToken:'',timeZone:tz}));" +
+      "return JSON.stringify({step:'down',status:x.status,body:JSON.parse(x.responseText)});" +
+      "}catch(e){return JSON.stringify({error:'script',message:String(e)});}})()";
+  }
+
+  function chromeEnabled(key) {
+    var value = preferences.get(key);
+    return value === true || value === 1 || value === "true";
+  }
+
+  // Returns the download URL SubHD gave Chrome, or throws an Error whose
+  // message tells the user what to do.
+  async function chromeDownloadURL(site, detailPath, sid) {
+    var result = await utils.exec("/usr/bin/osascript", ["-e", CHROME_APPLESCRIPT,
+      absoluteURL(site, detailPath), site, chromePrepareScript(sid), chromeDownScript(sid)]);
+    var stderr = String((result && result.stderr) || "");
+    if (!result || result.status !== 0) {
+      if (/-1743|not authori[sz]ed|未获得授权|不允许/i.test(stderr)) {
+        throw new Error("IINA 没有控制 Chrome 的权限。请在“系统设置 → 隐私与安全性 → 自动化”中允许 IINA 控制 Google Chrome。");
+      }
+      if (/JavaScript/i.test(stderr)) {
+        throw new Error("Chrome 不允许执行脚本。请在 Chrome 菜单“显示 → 开发者”中勾选“允许 Apple 事件中的 JavaScript”。");
+      }
+      throw new Error("无法通过 Chrome 下载：" + stderr.trim().slice(0, 200));
+    }
+    var reply;
+    try { reply = JSON.parse(String(result.stdout || "").trim()); } catch (_) {
+      throw new Error("Chrome 返回了无法识别的结果");
+    }
+    if (reply.error === "chrome-not-running") throw new Error("Chrome 没有运行。请先打开 Chrome 再下载。");
+    if (reply.error) throw new Error("Chrome 中的下载脚本出错：" + String(reply.message || "").slice(0, 200));
+    var body = reply.body || {};
+    if (body.turnstileRequired || body.wechatRequired || reply.status === 403) {
+      var error = new Error("SubHD 要求在 Chrome 中重新验证。请在 Chrome 打开 " + absoluteURL(site, detailPath) +
+        " 点击“下载字幕文件”完成验证后重试。");
+      error.verification = true;
+      throw error;
+    }
+    if (body.success !== true || body.pass !== true) throw new Error(body.msg || "SubHD 没有在 Chrome 中给出下载链接");
+    return body.url;
+  }
+
   function downloadAtSite(site, data, title) {
     var root = utils.resolvePath("@tmp/subhd-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
     if (!root) return Promise.reject(new Error("IINA 无法提供插件临时目录"));
@@ -1034,32 +1142,21 @@
         if (file.exists(path)) file.delete(path);
       });
     }
+    var chromeError = null;
     return execute("/bin/mkdir", ["-m", "700", root], "创建字幕临时目录").then(function () {
-      return sessionCookies(site, root);
-    }).then(function (found) {
-      session.cookies = found.cookies;
-      session.cookieSource = found.source;
-      session.chromeTried = found.chromeTried;
-      session.chromeBlocked = found.chromeBlocked;
-      if (session.cookies.length) seedCookieJar(session);
-      return sessionRequest(session, data.detailPath, "detail.html");
-    }).then(function (html) {
-      sid = subtitleID(html, data.detailPath);
-      return sessionRequest(session, "/api/sub/prepare-download", "prepare.json", { sid: sid }, data.detailPath);
-    }).then(function (text) {
-      var response = jsonResponse(text);
-      if (response.success !== true || !/^\/down\/[a-z0-9]+$/i.test(response.url || "")) {
-        throw new Error(response.msg || "SubHD 无法准备字幕下载");
-      }
-      downPath = response.url;
-      return sessionRequest(session, downPath, "down.html", null, data.detailPath);
-    }).then(function () {
-      return sessionRequest(session, "/api/sub/down", "download.json", { sid: sid, timeZone: browserTimeZone() }, downPath);
-    }).then(function (text) {
-      var response = jsonResponse(text);
-      if (response.success !== true || response.pass !== true) {
-        throw new Error(response.msg || "SubHD 下载验证未通过，请在浏览器中打开字幕详情页查看。");
-      }
+      if (!chromeEnabled("chromeDownload")) return null;
+      return Promise.resolve().then(function () {
+        sid = subtitleID("", data.detailPath);
+        return chromeDownloadURL(site, data.detailPath, sid);
+      }).catch(function (error) {
+        console.warn("SubHD 通过 Chrome 下载失败：" + errorMessage(error));
+        chromeError = error;
+        return null;
+      });
+    }).then(function (url) {
+      if (url) return { url: url };
+      return directDownloadURL();
+    }).then(function (response) {
       var download = validateDownloadURL(response.url);
       var path = root + "/subhd-" + sid + "." + download.extension;
       return http.download(download.url, path, { headers: { "User-Agent": USER_AGENT } }).then(function () {
@@ -1070,8 +1167,39 @@
       return paths;
     }, function (error) {
       cleanup();
+      // Chrome's own message is the actionable one when it was the preferred path.
+      if (chromeError && (chromeError.verification || error.verification)) throw chromeError;
       throw error;
     });
+
+    function directDownloadURL() {
+      return sessionCookies(site, root).then(function (found) {
+        session.cookies = found.cookies;
+        session.cookieSource = found.source;
+        session.chromeTried = found.chromeTried;
+        session.chromeBlocked = found.chromeBlocked;
+        if (session.cookies.length) seedCookieJar(session);
+        return sessionRequest(session, data.detailPath, "detail.html");
+      }).then(function (html) {
+        sid = subtitleID(html, data.detailPath);
+        return sessionRequest(session, "/api/sub/prepare-download", "prepare.json", { sid: sid }, data.detailPath);
+      }).then(function (text) {
+        var response = jsonResponse(text);
+        if (response.success !== true || !/^\/down\/[a-z0-9]+$/i.test(response.url || "")) {
+          throw new Error(response.msg || "SubHD 无法准备字幕下载");
+        }
+        downPath = response.url;
+        return sessionRequest(session, downPath, "down.html", null, data.detailPath);
+      }).then(function () {
+        return sessionRequest(session, "/api/sub/down", "download.json", { sid: sid, timeZone: browserTimeZone() }, downPath);
+      }).then(function (text) {
+        var response = jsonResponse(text);
+        if (response.success !== true || response.pass !== true) {
+          throw new Error(response.msg || "SubHD 下载验证未通过，请在浏览器中打开字幕详情页查看。");
+        }
+        return response;
+      });
+    }
   }
 
   async function downloadSubtitle(item) {

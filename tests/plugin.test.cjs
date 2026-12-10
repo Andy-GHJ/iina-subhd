@@ -653,3 +653,86 @@ test('a privacy block tells the user to grant IINA Full Disk Access', async t =>
   };
   await assert.rejects(app.provider.download(item), /完全磁盘访问权限/);
 });
+
+function osascriptExec(app, reply) {
+  const original = app.iina.utils.exec;
+  const seen = [];
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/osascript') {
+      seen.push(Array.from(args));
+      return typeof reply === 'function' ? reply(args) : { status: 0, stdout: JSON.stringify(reply) + '\n', stderr: '' };
+    }
+    return original(binary, args);
+  };
+  return seen;
+}
+
+test('Chrome download asks the user\'s Chrome for the link and skips the direct API', async t => {
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  const seen = osascriptExec(app, { step: 'down', status: 200, body: { success: true, pass: true, url: 'https://dl.subhd.tv/x/subtitle.srt' } });
+  const paths = await app.provider.download(item);
+  assert.equal(fs.readFileSync(paths[0], 'utf8'), SRT);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].slice(2, 4), ['https://subhd.tv/a/Ab12', 'https://subhd.tv']);
+  assert.ok(!app.calls.some(c => c.binary === '/usr/bin/curl'));
+  assert.equal(app.calls.find(c => c.type === 'download').url, 'https://dl.subhd.tv/x/subtitle.srt');
+});
+
+test('the scripts run in Chrome make the same requests as SubHD\'s page', async t => {
+  const vm = require('node:vm');
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  const seen = osascriptExec(app, { error: 'chrome-not-running' });
+  await app.provider.download(item);
+  const [prepareJS, downJS] = seen[0].slice(4, 6);
+  const requests = [];
+  const sandbox = (responses) => ({
+    JSON, Intl,
+    XMLHttpRequest: class {
+      open(method, url, async) { this.request = { method, url, async }; }
+      setRequestHeader(name, value) { this.request.type = value; }
+      send(body) { this.request.body = body; requests.push(this.request); this.status = 200; this.responseText = JSON.stringify(responses.shift()); }
+    },
+  });
+  assert.equal(vm.runInNewContext(prepareJS, sandbox([{ success: true, url: '/down/Ab12' }])), '/down/Ab12');
+  const denied = JSON.parse(vm.runInNewContext(prepareJS, sandbox([{ success: false, msg: 'no' }])));
+  assert.equal(denied.step, 'prepare');
+  const down = JSON.parse(vm.runInNewContext(downJS, sandbox([{ success: true, pass: true, url: 'https://dl.subhd.tv/a.srt' }])));
+  assert.equal(down.body.url, 'https://dl.subhd.tv/a.srt');
+  assert.deepEqual(requests.map(r => [r.method, r.url, r.async]), [
+    ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/down', false]]);
+  assert.deepEqual(JSON.parse(requests[0].body), { sid: 'Ab12' });
+  const body = JSON.parse(requests[2].body);
+  assert.equal(body.sid, 'Ab12');
+  assert.equal(body.turnstileToken, '');
+  assert.equal(typeof body.timeZone, 'string');
+});
+
+test('if Chrome is unavailable the direct download still works', async t => {
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  osascriptExec(app, { error: 'chrome-not-running' });
+  const paths = await app.provider.download(item);
+  assert.equal(fs.readFileSync(paths[0], 'utf8'), SRT);
+});
+
+test('Chrome setup problems are reported when the direct download is also blocked', async t => {
+  for (const [reply, pattern] of [
+    [() => ({ status: 1, stdout: '', stderr: 'execution error: Not authorized to send Apple events to Google Chrome. (-1743)' }), /自动化/],
+    [() => ({ status: 1, stdout: '', stderr: 'execution error: Google Chrome got an error: Executing JavaScript through AppleScript is turned off. (12)' }), /允许 Apple 事件中的 JavaScript/],
+    [{ error: 'chrome-not-running' }, /Chrome 没有运行/],
+    [{ step: 'down', status: 200, body: { success: false, wechatRequired: true } }, /在 Chrome 中重新验证/],
+  ]) {
+    const app = runtime({ preferences: { chromeDownload: true } });
+    t.after(app.cleanup);
+    osascriptExec(app, reply);
+    const wrapped = app.iina.utils.exec;
+    app.iina.utils.exec = async (binary, args) => {
+      const result = await wrapped(binary, args);
+      if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+      return result;
+    };
+    await assert.rejects(app.provider.download(item), pattern);
+  }
+});

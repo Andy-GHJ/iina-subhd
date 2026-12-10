@@ -38,6 +38,19 @@
 
   <div class="pref-section">
     <label>
+      <input id="chrome-download" type="checkbox" data-type="bool" data-pref-key="chromeDownload" />
+      通过 Chrome 下载（推荐）
+    </label>
+    <p class="small secondary pref-help">
+      下载时由 Chrome 在后台标签页中打开字幕页，用你已经完成验证的会话获取下载链接，完成后自动关闭该标签页。
+      需要：Chrome 正在运行；在 Chrome 菜单“显示 → 开发者”中勾选“允许 Apple 事件中的 JavaScript”；
+      第一次使用时 macOS 会询问是否允许 IINA 控制 Google Chrome，请点“好”。
+      如果 SubHD 要求重新验证，在 Chrome 中完成验证后重试即可。
+    </p>
+  </div>
+
+  <div class="pref-section">
+    <label>
       <input id="chrome-cookies" type="checkbox" data-type="bool" data-pref-key="chromeCookies" />
       从 Chrome 读取 SubHD 验证
     </label>

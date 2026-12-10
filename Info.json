@@ -1,7 +1,7 @@
 {
   "name": "SubHD 中文字幕",
   "identifier": "com.codex.iina.subhd",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "在 IINA 在线字幕搜索中查找并加载 SubHD 中文字幕。",
   "author": {
     "name": "Andy-GHJ",
@@ -43,8 +43,9 @@
     "baseURL": "https://subhd.tv",
     "fallbackBaseURL": "https://subhd.me",
     "cookie": "",
-    "chromeCookies": false
+    "chromeCookies": false,
+    "chromeDownload": false
   },
   "ghRepo": "Andy-GHJ/iina-subhd",
-  "ghVersion": 12
+  "ghVersion": 13
 }
