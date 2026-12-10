@@ -35,5 +35,23 @@
       主站无法访问或下载失败时，插件会尝试备用站点。留空可关闭备用站点。
     </p>
   </div>
+
+  <div class="pref-section">
+    <label for="cookie">SubHD Cookie（可选）</label>
+    <div style="margin-top: 4px">
+      <input
+        id="cookie"
+        type="password"
+        data-pref-key="cookie"
+        style="width: 100%"
+        placeholder="name=value; name2=value2"
+      />
+    </div>
+    <p class="small secondary pref-help">
+      SubHD 要求人机验证或微信验证时，可以填写已完成验证的浏览器里的 Cookie，插件下载时会沿用这个会话。
+      获取方法：在 Chrome 中打开 SubHD 并按 ⌥⌘I 打开开发者工具，切到“网络（Network）”后刷新页面，点第一个请求，
+      在“请求标头（Request Headers）”中复制 cookie 一行的值。Cookie 相当于登录凭证，请勿分享给他人。
+    </p>
+  </div>
 </body>
 </html>

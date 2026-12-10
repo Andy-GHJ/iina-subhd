@@ -498,9 +498,48 @@
     } catch (_) { return false; }
   }
 
+  // Cookies the user copied from a browser where they already passed SubHD's
+  // verification. Accepts "a=b; c=d" with or without a leading "Cookie:".
+  function userCookies() {
+    var text = String(preferences.get("cookie") || "").trim().replace(/^cookie\s*:\s*/i, "");
+    var cookies = [];
+    text.split(";").forEach(function (part) {
+      var index = part.indexOf("=");
+      if (index <= 0) return;
+      var name = part.slice(0, index).trim();
+      var value = part.slice(index + 1).trim();
+      if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) && !/[\x00-\x1f\x7f;]/.test(value)) {
+        cookies.push({ name: name, value: value });
+      }
+    });
+    return cookies;
+  }
+
+  function seedCookieJar(session) {
+    // Write cookies into curl's jar (Netscape format) rather than the command
+    // line, so they never appear in IINA's log of executed commands.
+    var host = /^https:\/\/([^/:?#]+)/i.exec(session.site)[1];
+    var lines = ["# Netscape HTTP Cookie File"];
+    session.cookies.forEach(function (cookie) {
+      lines.push([host, "FALSE", "/", "TRUE", "0", cookie.name, cookie.value].join("\t"));
+    });
+    file.write(session.jar, lines.join("\n") + "\n");
+  }
+
+  function browserTimeZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) { return ""; }
+  }
+
   function verificationMessage(session) {
+    if (session.cookies.length) {
+      return "SubHD 仍要求人机验证。插件设置中的 Cookie 可能已过期，或不是来自已完成验证的浏览器。" +
+        "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 确认可以下载，再重新复制 Cookie。";
+    }
     return "SubHD 现在要求人机验证（Cloudflare 验证或微信公众号验证）才能下载，插件无法自动完成。" +
-      "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 点击“下载字幕文件”完成验证后重试。";
+      "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 点击“下载字幕文件”完成验证后重试，" +
+      "或在插件设置中填写已验证浏览器的 SubHD Cookie。";
   }
 
   function jsonResponse(text) {
@@ -660,7 +699,7 @@
   function downloadAtSite(site, data, title) {
     var root = utils.resolvePath("@tmp/subhd-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
     if (!root) return Promise.reject(new Error("IINA 无法提供插件临时目录"));
-    var session = { site: site, root: root, jar: root + "/cookies.txt", detailPath: data.detailPath };
+    var session = { site: site, root: root, jar: root + "/cookies.txt", detailPath: data.detailPath, cookies: userCookies() };
     var sid;
     var downPath;
     function cleanup() {
@@ -670,6 +709,7 @@
       });
     }
     return execute("/bin/mkdir", ["-m", "700", root], "创建字幕临时目录").then(function () {
+      if (session.cookies.length) seedCookieJar(session);
       return sessionRequest(session, data.detailPath, "detail.html");
     }).then(function (html) {
       sid = subtitleID(html, data.detailPath);
@@ -682,7 +722,7 @@
       downPath = response.url;
       return sessionRequest(session, downPath, "down.html", null, data.detailPath);
     }).then(function () {
-      return sessionRequest(session, "/api/sub/down", "download.json", { sid: sid }, downPath);
+      return sessionRequest(session, "/api/sub/down", "download.json", { sid: sid, timeZone: browserTimeZone() }, downPath);
     }).then(function (text) {
       var response = jsonResponse(text);
       if (response.success !== true || response.pass !== true) {

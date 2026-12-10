@@ -44,6 +44,7 @@ function runtime(options = {}) {
     subtitle: { registerProvider(id, value) { provider = value; }, item: data => ({ data }) },
     file: {
       read: name => fs.readFileSync(name, 'utf8'),
+      write: (name, contents) => fs.writeFileSync(name, contents),
       exists: name => fs.existsSync(name),
       delete: name => fs.unlinkSync(name),
       handle(name) {
