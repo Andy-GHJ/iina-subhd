@@ -532,14 +532,273 @@
     } catch (_) { return ""; }
   }
 
+  // ---- Optional: reuse SubHD cookies from the user's own Chrome ----------
+  // Chrome on macOS encrypts cookie values with AES-128-CBC. The key is
+  // PBKDF2-HMAC-SHA1 of the "Chrome Safe Storage" Keychain password (salt
+  // "saltysalt", 1003 rounds) and the IV is 16 spaces. Only rows for the
+  // SubHD host being contacted are read, and values are never logged.
+
+  function sha1(bytes) {
+    var h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    var length = bytes.length;
+    var padded = bytes.slice();
+    padded.push(0x80);
+    while (padded.length % 64 !== 56) padded.push(0);
+    var bits = length * 8;
+    for (var shift = 56; shift >= 0; shift -= 8) {
+      padded.push(shift >= 32 ? Math.floor(bits / Math.pow(2, shift)) & 255 : (bits >>> shift) & 255);
+    }
+    var w = new Array(80);
+    for (var offset = 0; offset < padded.length; offset += 64) {
+      for (var i = 0; i < 16; i += 1) {
+        w[i] = (padded[offset + i * 4] << 24) | (padded[offset + i * 4 + 1] << 16) |
+          (padded[offset + i * 4 + 2] << 8) | padded[offset + i * 4 + 3];
+      }
+      for (i = 16; i < 80; i += 1) {
+        var x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (x << 1) | (x >>> 31);
+      }
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+      for (i = 0; i < 80; i += 1) {
+        var f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+        else { f = b ^ c ^ d; k = 0xca62c1d6; }
+        var t = (((a << 5) | (a >>> 27)) + f + e + k + w[i]) | 0;
+        e = d; d = c; c = (b << 30) | (b >>> 2); b = a; a = t;
+      }
+      h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0;
+      h[3] = (h[3] + d) | 0; h[4] = (h[4] + e) | 0;
+    }
+    var out = [];
+    h.forEach(function (word) { out.push((word >>> 24) & 255, (word >>> 16) & 255, (word >>> 8) & 255, word & 255); });
+    return out;
+  }
+
+  function hmacSha1(key, message) {
+    if (key.length > 64) key = sha1(key);
+    var inner = [], outer = [];
+    for (var i = 0; i < 64; i += 1) {
+      var byte = key[i] || 0;
+      inner.push(byte ^ 0x36);
+      outer.push(byte ^ 0x5c);
+    }
+    return sha1(outer.concat(sha1(inner.concat(message))));
+  }
+
+  function chromeKey(password) {
+    // PBKDF2 output block 1; Chrome uses its first 16 bytes.
+    var pass = utf8Bytes(password);
+    var u = hmacSha1(pass, utf8Bytes("saltysalt").concat([0, 0, 0, 1]));
+    var result = u.slice();
+    for (var round = 1; round < 1003; round += 1) {
+      u = hmacSha1(pass, u);
+      for (var i = 0; i < result.length; i += 1) result[i] ^= u[i];
+    }
+    return result.slice(0, 16);
+  }
+
+  var AES_SBOX = null;
+  var AES_INV_SBOX = null;
+  function aesTables() {
+    if (AES_SBOX) return;
+    AES_SBOX = new Array(256);
+    AES_INV_SBOX = new Array(256);
+    var p = 1, q = 1;
+    do {
+      p = p ^ ((p << 1) & 255) ^ (p & 0x80 ? 0x1b : 0);
+      q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 255;
+      if (q & 0x80) q ^= 0x09;
+      var s = q ^ ((q << 1) | (q >> 7)) ^ ((q << 2) | (q >> 6)) ^ ((q << 3) | (q >> 5)) ^ ((q << 4) | (q >> 4));
+      s = (s ^ 0x63) & 255;
+      AES_SBOX[p] = s;
+      AES_INV_SBOX[s] = p;
+    } while (p !== 1);
+    AES_SBOX[0] = 0x63;
+    AES_INV_SBOX[0x63] = 0;
+  }
+
+  function gmul(a, b) {
+    var result = 0;
+    while (b) {
+      if (b & 1) result ^= a;
+      a = (a << 1) ^ (a & 0x80 ? 0x11b : 0);
+      b >>= 1;
+    }
+    return result;
+  }
+
+  function aes128DecryptCBC(key, iv, data) {
+    aesTables();
+    var w = key.slice();
+    var rcon = 1;
+    for (var i = 16; i < 176; i += 4) {
+      var t = w.slice(i - 4, i);
+      if (i % 16 === 0) {
+        t = [AES_SBOX[t[1]] ^ rcon, AES_SBOX[t[2]], AES_SBOX[t[3]], AES_SBOX[t[0]]];
+        rcon = gmul(rcon, 2);
+      }
+      for (var j = 0; j < 4; j += 1) w.push(w[i - 16 + j] ^ t[j]);
+    }
+    var out = [];
+    var previous = iv;
+    for (var block = 0; block < data.length; block += 16) {
+      var input = data.slice(block, block + 16);
+      var s = input.map(function (byte, index) { return byte ^ w[160 + index]; });
+      for (var round = 9; round >= 0; round -= 1) {
+        // Inverse ShiftRows and SubBytes.
+        var shifted = new Array(16);
+        for (var c = 0; c < 4; c += 1) {
+          for (var r = 0; r < 4; r += 1) shifted[((c + r) % 4) * 4 + r] = AES_INV_SBOX[s[c * 4 + r]];
+        }
+        s = shifted.map(function (byte, index) { return byte ^ w[round * 16 + index]; });
+        if (round > 0) {
+          var mixed = new Array(16);
+          for (c = 0; c < 4; c += 1) {
+            var a0 = s[c * 4], a1 = s[c * 4 + 1], a2 = s[c * 4 + 2], a3 = s[c * 4 + 3];
+            mixed[c * 4] = gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9);
+            mixed[c * 4 + 1] = gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13);
+            mixed[c * 4 + 2] = gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11);
+            mixed[c * 4 + 3] = gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14);
+          }
+          s = mixed;
+        }
+      }
+      for (i = 0; i < 16; i += 1) out.push(s[i] ^ previous[i]);
+      previous = input;
+    }
+    var pad = out[out.length - 1];
+    if (!pad || pad > 16) throw new Error("bad padding");
+    return out.slice(0, out.length - pad);
+  }
+
+  function utf8Bytes(text) {
+    var encoded = unescape(encodeURIComponent(String(text)));
+    var bytes = [];
+    for (var i = 0; i < encoded.length; i += 1) bytes.push(encoded.charCodeAt(i));
+    return bytes;
+  }
+
+  function hexBytes(hex) {
+    var bytes = [];
+    for (var i = 0; i + 1 < hex.length; i += 2) bytes.push(parseInt(hex.substr(i, 2), 16));
+    return bytes;
+  }
+
+  function bytesText(bytes) {
+    var text = "";
+    bytes.forEach(function (byte) { text += String.fromCharCode(byte); });
+    return decodeURIComponent(escape(text));
+  }
+
+  // Decrypts one Chrome cookie value (hex of encrypted_value). Chrome's
+  // database version 24+ prefixes the plaintext with SHA-256(host_key).
+  function decryptChromeCookie(key, encryptedHex, plainHex, dbVersion) {
+    if (!encryptedHex) return bytesText(hexBytes(plainHex));
+    var bytes = hexBytes(encryptedHex);
+    if (String.fromCharCode(bytes[0], bytes[1], bytes[2]) !== "v10") throw new Error("unsupported cookie format");
+    var spaces = [];
+    for (var i = 0; i < 16; i += 1) spaces.push(32);
+    var plain = aes128DecryptCBC(key, spaces, bytes.slice(3));
+    if (dbVersion >= 24) plain = plain.slice(32);
+    return bytesText(plain);
+  }
+
+  var CHROME_DIR = "/Library/Application Support/Google/Chrome";
+  var chromeKeyCache = null;
+
+  function chromeRows(home, profile, host) {
+    var path = home + CHROME_DIR + "/" + profile + "/Cookies";
+    // immutable=1 reads the database even while Chrome holds its lock.
+    var uri = "file:" + encodeURI(path).replace(/\?/g, "%3F").replace(/#/g, "%23") + "?immutable=1";
+    var hosts = [host, "." + host];
+    var parent = host.replace(/^www\./, "");
+    if (parent !== host) hosts.push(parent, "." + parent);
+    var sql = "SELECT value FROM meta WHERE key='version';" +
+      "SELECT name, hex(encrypted_value), hex(value), expires_utc FROM cookies WHERE host_key IN ('" +
+      hosts.join("','") + "') ORDER BY length(host_key) DESC;";
+    return utils.exec("/usr/bin/sqlite3", ["-batch", "-noheader", "-separator", "\t", uri, sql]).then(function (result) {
+      if (!result || result.status !== 0) return null;
+      var lines = String(result.stdout || "").split(/\r?\n/).filter(Boolean);
+      var version = parseInt(lines.shift(), 10) || 0;
+      return { version: version, rows: lines.map(function (line) { return line.split("\t"); }) };
+    });
+  }
+
+  async function chromeCookies(site) {
+    var host = /^https:\/\/([^/:?#]+)/i.exec(site)[1].toLowerCase();
+    var homeResult = await utils.exec("/bin/sh", ["-c", 'printf %s "$HOME"']);
+    var home = homeResult && homeResult.status === 0 ? String(homeResult.stdout || "") : "";
+    if (!/^\//.test(home)) throw new Error("无法确定用户目录");
+    var listing = await utils.exec("/bin/ls", ["-1", home + CHROME_DIR]);
+    if (!listing || listing.status !== 0) throw new Error("没有找到 Chrome 数据目录");
+    var profiles = String(listing.stdout || "").split(/\r?\n/).filter(function (name) {
+      return name === "Default" || /^Profile \d+$/.test(name);
+    }).sort(function (left, right) { return left === "Default" ? -1 : right === "Default" ? 1 : 0; });
+    for (var index = 0; index < profiles.length; index += 1) {
+      var data = await chromeRows(home, profiles[index], host);
+      if (!data || !data.rows.length) continue;
+      if (!chromeKeyCache) {
+        // macOS asks the user once whether IINA may read this Keychain item.
+        var secret = await utils.exec("/usr/bin/security", ["find-generic-password", "-w", "-s", "Chrome Safe Storage"]);
+        if (!secret || secret.status !== 0) throw new Error("没有获得读取 Chrome 钥匙串项目的授权");
+        chromeKeyCache = chromeKey(String(secret.stdout || "").replace(/\r?\n$/, ""));
+      }
+      // Chrome stores expiry as microseconds since 1601-01-01.
+      var now = (Date.now() + 11644473600000) * 1000;
+      var seen = {};
+      var cookies = [];
+      data.rows.forEach(function (row) {
+        if (row.length < 4 || seen[row[0]]) return;
+        var expires = Number(row[3]) || 0;
+        if (expires && expires < now) return;
+        try {
+          var value = decryptChromeCookie(chromeKeyCache, row[1], row[2], data.version);
+          if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(row[0]) && !/[\x00-\x1f\x7f;]/.test(value)) {
+            seen[row[0]] = true;
+            cookies.push({ name: row[0], value: value });
+          }
+        } catch (_) { /* skip a value Chrome stored in an unknown format */ }
+      });
+      if (cookies.length) return cookies;
+    }
+    return [];
+  }
+
+  // Chrome (when enabled) first, then the manually pasted cookie.
+  async function sessionCookies(site) {
+    var manual = userCookies();
+    var result = { cookies: manual, source: manual.length ? "manual" : "", chromeTried: false };
+    var enabled = preferences.get("chromeCookies");
+    if (enabled !== true && enabled !== 1 && enabled !== "true") return result;
+    result.chromeTried = true;
+    try {
+      var cookies = await chromeCookies(site);
+      if (cookies.length) return { cookies: cookies, source: "chrome", chromeTried: true };
+    } catch (error) {
+      console.warn("SubHD 无法读取 Chrome Cookie：" + errorMessage(error));
+    }
+    return result;
+  }
+
   function verificationMessage(session) {
+    var page = absoluteURL(session.site, session.detailPath);
+    if (session.cookieSource === "chrome") {
+      return "SubHD 仍要求验证。Chrome 中的 SubHD 验证可能已过期，请在 Chrome 打开 " + page +
+        " 点击“下载字幕文件”重新完成验证后重试。";
+    }
+    if (session.chromeTried && !session.cookies.length) {
+      return "SubHD 要求验证，但没有从 Chrome 读到 SubHD 的 Cookie（可能未授权读取钥匙串，或尚未在 Chrome 中访问 SubHD）。" +
+        "请在 Chrome 打开 " + page + " 点击“下载字幕文件”完成验证后重试。";
+    }
     if (session.cookies.length) {
       return "SubHD 仍要求人机验证。插件设置中的 Cookie 可能已过期，或不是来自已完成验证的浏览器。" +
         "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 确认可以下载，再重新复制 Cookie。";
     }
     return "SubHD 现在要求人机验证（Cloudflare 验证或微信公众号验证）才能下载，插件无法自动完成。" +
       "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 点击“下载字幕文件”完成验证后重试，" +
-      "或在插件设置中填写已验证浏览器的 SubHD Cookie。";
+      "或在插件设置中开启“从 Chrome 读取 SubHD 验证”。";
   }
 
   function jsonResponse(text) {
@@ -699,7 +958,7 @@
   function downloadAtSite(site, data, title) {
     var root = utils.resolvePath("@tmp/subhd-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
     if (!root) return Promise.reject(new Error("IINA 无法提供插件临时目录"));
-    var session = { site: site, root: root, jar: root + "/cookies.txt", detailPath: data.detailPath, cookies: userCookies() };
+    var session = { site: site, root: root, jar: root + "/cookies.txt", detailPath: data.detailPath, cookies: [] };
     var sid;
     var downPath;
     function cleanup() {
@@ -709,6 +968,11 @@
       });
     }
     return execute("/bin/mkdir", ["-m", "700", root], "创建字幕临时目录").then(function () {
+      return sessionCookies(site);
+    }).then(function (found) {
+      session.cookies = found.cookies;
+      session.cookieSource = found.source;
+      session.chromeTried = found.chromeTried;
       if (session.cookies.length) seedCookieJar(session);
       return sessionRequest(session, data.detailPath, "detail.html");
     }).then(function (html) {

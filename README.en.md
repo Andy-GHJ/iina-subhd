@@ -31,6 +31,16 @@ If the video directory is not writable, the plugin displays a warning and keeps 
 
 The plugin preferences default to `https://subhd.tv` as the primary site and `https://subhd.me` as the fallback. Leave the fallback empty to disable it.
 
+### When downloads require verification
+
+SubHD sometimes requires a human check or WeChat verification before downloading. Verification lasts about 30 days and applies only to the browser that completed it. The plugin can reuse Chrome's verification:
+
+1. In the plugin preferences, enable **从 Chrome 读取 SubHD 验证** (read SubHD verification from Chrome).
+2. In Chrome, open any SubHD subtitle page, click the download button and complete the verification.
+3. Download the subtitle in IINA. The first time, macOS asks whether to allow access to "Chrome Safe Storage" in the Keychain; choose Always Allow.
+
+The plugin reads only SubHD-domain cookies, uses them only for that download, and never stores or logs them. Without Chrome, you can paste a verified browser's SubHD cookie into the preferences instead.
+
 ## Development
 
 Requires macOS and Node.js 22 or later. No npm dependencies.

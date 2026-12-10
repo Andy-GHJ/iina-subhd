@@ -37,7 +37,19 @@
   </div>
 
   <div class="pref-section">
-    <label for="cookie">SubHD Cookie（可选）</label>
+    <label>
+      <input id="chrome-cookies" type="checkbox" data-pref-key="chromeCookies" />
+      从 Chrome 读取 SubHD 验证
+    </label>
+    <p class="small secondary pref-help">
+      SubHD 要求人机验证或微信验证时，先在 Chrome 中打开任意字幕页并完成验证，插件下载时会自动沿用 Chrome 的会话。
+      插件只读取 SubHD 域名的 Cookie，不保存也不记录到日志。第一次使用时 macOS 会询问是否允许 IINA 读取钥匙串中的
+      “Chrome Safe Storage”，请点“始终允许”。
+    </p>
+  </div>
+
+  <div class="pref-section">
+    <label for="cookie">手动填写 SubHD Cookie（可选）</label>
     <div style="margin-top: 4px">
       <input
         id="cookie"
@@ -48,7 +60,7 @@
       />
     </div>
     <p class="small secondary pref-help">
-      SubHD 要求人机验证或微信验证时，可以填写已完成验证的浏览器里的 Cookie，插件下载时会沿用这个会话。
+      不使用 Chrome，或从 Chrome 读取失败时，可以手动填写已完成验证的浏览器里的 Cookie。
       获取方法：在 Chrome 中打开 SubHD 并按 ⌥⌘I 打开开发者工具，切到“网络（Network）”后刷新页面，点第一个请求，
       在“请求标头（Request Headers）”中复制 cookie 一行的值。Cookie 相当于登录凭证，请勿分享给他人。
     </p>

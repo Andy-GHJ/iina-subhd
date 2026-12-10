@@ -521,3 +521,69 @@ test('a rejected cookie explains that it may have expired', async t => {
   };
   await assert.rejects(app.provider.download(item), /Cookie 可能已过期/);
 });
+
+function chromeExec(app, { password = 'peanuts', rows, version = 24, securityStatus = 0 } = {}) {
+  const crypto = require('node:crypto');
+  const key = crypto.pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1');
+  const encrypt = (host, value) => {
+    const cipher = crypto.createCipheriv('aes-128-cbc', key, Buffer.alloc(16, 32));
+    const plain = Buffer.concat([version >= 24 ? crypto.createHash('sha256').update(host).digest() : Buffer.alloc(0), Buffer.from(value)]);
+    return Buffer.concat([Buffer.from('v10'), cipher.update(plain), cipher.final()]).toString('hex').toUpperCase();
+  };
+  const original = app.iina.utils.exec;
+  const seen = [];
+  app.iina.utils.exec = async (binary, args) => {
+    seen.push({ binary, args: Array.from(args) });
+    if (binary === '/bin/sh' && args[1] === 'printf %s "$HOME"') return { status: 0, stdout: '/Users/test user', stderr: '' };
+    if (binary === '/bin/ls') return { status: 0, stdout: 'Default\nProfile 1\nSystem Profile\n', stderr: '' };
+    if (binary === '/usr/bin/sqlite3') {
+      const data = args.at(-2).includes('/Default/') ? rows : [];
+      return { status: 0, stdout: `${version}\n` + data.map(([host, name, value, expires = 0]) =>
+        [name, encrypt(host, value), '', expires].join('\t')).join('\n'), stderr: '' };
+    }
+    if (binary === '/usr/bin/security') return { status: securityStatus, stdout: password + '\n', stderr: '' };
+    return original(binary, args);
+  };
+  return seen;
+}
+
+test('opt-in Chrome cookies are decrypted, limited to SubHD and never passed as arguments', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  const jars = [];
+  const seen = chromeExec(app, { rows: [['.subhd.tv', 'gate', 'verified%3D1'], ['subhd.tv', 'sess', 'abc123'], ['.subhd.tv', 'old', 'x', 1]] });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/curl') jars.push(fs.readFileSync(args[args.indexOf('--cookie') + 1], 'utf8'));
+    return wrapped(binary, args);
+  };
+  await app.provider.download(item);
+  assert.match(jars[0], /\tgate\tverified%3D1$/m);
+  assert.match(jars[0], /\tsess\tabc123$/m);
+  assert.doesNotMatch(jars[0], /\told\t/);
+  const sqlite = seen.find(c => c.binary === '/usr/bin/sqlite3');
+  assert.equal(sqlite.args.at(-2), 'file:/Users/test%20user/Library/Application%20Support/Google/Chrome/Default/Cookies?immutable=1');
+  assert.match(sqlite.args.at(-1), /host_key IN \('subhd\.tv','\.subhd\.tv'\)/);
+  for (const call of seen) assert.ok(!call.args.some(arg => /abc123|verified|peanuts/.test(String(arg))));
+});
+
+test('Chrome cookies are not read unless the user enables it', async t => {
+  const app = runtime();
+  t.after(app.cleanup);
+  const seen = chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']] });
+  await app.provider.download(item);
+  assert.ok(!seen.some(c => ['/usr/bin/sqlite3', '/usr/bin/security'].includes(c.binary)));
+});
+
+test('a denied Keychain prompt ends with a message that names Chrome', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], securityStatus: 1 });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await wrapped(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /没有从 Chrome 读到 SubHD 的 Cookie/);
+});
