@@ -31,6 +31,15 @@ https://github.com/Andy-GHJ/iina-subhd
 
 插件偏好设置默认主站为 `https://subhd.tv`，备用站为 `https://subhd.me`。备用站留空可关闭回退。
 
+### 下载需要验证时
+
+SubHD 有时要求先完成人机验证或微信公众号验证才能下载。验证有效期约 30 天，只对完成验证的浏览器有效。先在 Chrome 中打开任意 SubHD 字幕页，点击“下载字幕文件”并完成验证，再在插件偏好设置中选择以下任一方式（可同时开启）：
+
+- **从 Chrome 读取 SubHD 验证**：插件直接读取 Chrome 中 SubHD 域名的 Cookie。需要在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中允许 IINA 并重启 IINA；第一次使用时钥匙串会询问是否允许访问“Chrome Safe Storage”，选择“始终允许”。
+- **通过 Chrome 下载**：由 Chrome 用自己的会话获取下载链接，不需要完全磁盘访问权限。需要 Chrome 正在运行，并在 Chrome 菜单“显示 → 开发者”中勾选“允许 Apple 事件中的 JavaScript”；第一次使用时允许 IINA 控制 Chrome。Chrome 中没有开着 SubHD 页面时，会临时打开一个标签页，完成后自动关闭。
+
+插件只读取 SubHD 域名的 Cookie，只用于本次下载，不保存也不写入日志。也可以在偏好设置中手动填写已验证浏览器的 SubHD Cookie。
+
 ## 开发
 
 需要 macOS 和 Node.js 22 或更新版本，无 npm 依赖。

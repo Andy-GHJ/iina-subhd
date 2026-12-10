@@ -521,3 +521,225 @@ test('a rejected cookie explains that it may have expired', async t => {
   };
   await assert.rejects(app.provider.download(item), /Cookie 可能已过期/);
 });
+
+function chromeExec(app, { password = 'peanuts', rows, version = 24, securityStatus = 0, denyInPlace = false, denyCopy = false } = {}) {
+  const crypto = require('node:crypto');
+  const key = crypto.pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1');
+  const encrypt = (host, value) => {
+    const cipher = crypto.createCipheriv('aes-128-cbc', key, Buffer.alloc(16, 32));
+    const plain = Buffer.concat([version >= 24 ? crypto.createHash('sha256').update(host).digest() : Buffer.alloc(0), Buffer.from(value)]);
+    return Buffer.concat([Buffer.from('v10'), cipher.update(plain), cipher.final()]).toString('hex').toUpperCase();
+  };
+  const original = app.iina.utils.exec;
+  const seen = [];
+  app.iina.utils.exec = async (binary, args) => {
+    seen.push({ binary, args: Array.from(args) });
+    if (binary === '/bin/sh' && args[1].includes('id -un')) return { status: 0, stdout: '/Users/test user', stderr: '' };
+    if (binary === '/bin/sh' && args[2] === 'subhd-chrome') {
+      const dir = args[3];
+      return { status: 0, stdout: `${dir}/Default/Cookies\n${dir}/Profile 1/Cookies\n`, stderr: '' };
+    }
+    if (binary === '/bin/sh' && args[2] === 'subhd-copy') {
+      return denyCopy ? { status: 1, stdout: '', stderr: 'cp: Cookies: Operation not permitted' } : { status: 0, stdout: '', stderr: '' };
+    }
+    if (binary === '/usr/bin/sqlite3' && denyInPlace && args.at(-2).includes('immutable=1')) {
+      return { status: 1, stdout: '', stderr: 'Error: unable to open database: authorization denied' };
+    }
+    if (binary === '/usr/bin/sqlite3') {
+      const data = /\/Default\/|chrome-cookies\.db/.test(args.at(-2)) ? rows : [];
+      return { status: 0, stdout: `${version}\n` + data.map(([host, name, value, expires = 0]) =>
+        [name, encrypt(host, value), '', expires].join('\t')).join('\n'), stderr: '' };
+    }
+    if (binary === '/bin/sh' && args[1].includes('/usr/bin/security')) return { status: securityStatus, stdout: password + '\n', stderr: '' };
+    return original(binary, args);
+  };
+  return seen;
+}
+
+test('opt-in Chrome cookies are decrypted, limited to SubHD and never passed as arguments', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  const jars = [];
+  const seen = chromeExec(app, { rows: [['.subhd.tv', 'gate', 'verified%3D1'], ['subhd.tv', 'sess', 'abc123'], ['.subhd.tv', 'old', 'x', 1]] });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/curl') jars.push(fs.readFileSync(args[args.indexOf('--cookie') + 1], 'utf8'));
+    return wrapped(binary, args);
+  };
+  await app.provider.download(item);
+  assert.match(jars[0], /\tgate\tverified%3D1$/m);
+  assert.match(jars[0], /\tsess\tabc123$/m);
+  assert.doesNotMatch(jars[0], /\told\t/);
+  const sqlite = seen.find(c => c.binary === '/usr/bin/sqlite3');
+  assert.equal(sqlite.args.at(-2), 'file:/Users/test%20user/Library/Application%20Support/Google/Chrome/Default/Cookies?immutable=1');
+  assert.match(sqlite.args.at(-1), /host_key IN \('subhd\.tv','\.subhd\.tv'\)/);
+  for (const call of seen) assert.ok(!call.args.some(arg => /abc123|verified|peanuts/.test(String(arg))));
+});
+
+test('Chrome cookies are not read unless the user enables it', async t => {
+  const app = runtime();
+  t.after(app.cleanup);
+  const seen = chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']] });
+  await app.provider.download(item);
+  assert.ok(!seen.some(c => c.binary === '/usr/bin/sqlite3' || c.args.some(arg => /security|id -un/.test(String(arg)))));
+});
+
+test('a denied Keychain prompt ends with a message that names Chrome', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], securityStatus: 1 });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await wrapped(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /没有从 Chrome 读到 SubHD 的 Cookie/);
+});
+
+test('the home directory is found even when IINA runs helpers without HOME', async () => {
+  const script = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8')
+    .match(/'if \[ -n "\$HOME" \];[^']*'/)[0].slice(1, -1);
+  const result = await nativeExec('/usr/bin/env', ['-i', '/bin/sh', '-c', script]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, require('node:os').userInfo().homedir);
+});
+
+test('the Chrome profile scan finds Default and numbered profiles, and explains a missing directory', async () => {
+  const os = require('node:os');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const body = script.match(/'found=0\\n' \+[\s\S]*?exit 3; fi'/)[0];
+  const shell = Function('"use strict"; return (' + body + ');')();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome dir '));
+  for (const profile of ['Default', 'Profile 2', 'System Profile']) {
+    fs.mkdirSync(path.join(dir, profile));
+    fs.writeFileSync(path.join(dir, profile, 'Cookies'), '');
+  }
+  const found = await nativeExec('/bin/sh', ['-c', shell, 'subhd-chrome', dir]);
+  assert.equal(found.status, 0);
+  assert.deepEqual(found.stdout.trim().split('\n'), [`${dir}/Default/Cookies`, `${dir}/Profile 2/Cookies`]);
+  const missing = await nativeExec('/bin/sh', ['-c', shell, 'subhd-chrome', path.join(dir, 'nope')]);
+  assert.equal(missing.status, 3);
+  assert.match(missing.stderr, /No such file/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('a database macOS will not open in place is read from a private copy that is then removed', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  const seen = chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], denyInPlace: true });
+  const jars = [];
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/curl') jars.push(fs.readFileSync(args[args.indexOf('--cookie') + 1], 'utf8'));
+    return wrapped(binary, args);
+  };
+  await app.provider.download(item);
+  assert.match(jars[0], /\tsess\tabc123$/m);
+  const copy = seen.find(c => c.args[2] === 'subhd-copy');
+  assert.ok(copy.args[4].endsWith('/chrome-cookies.db'));
+  assert.equal(fs.existsSync(copy.args[4]), false);
+});
+
+test('a privacy block tells the user to grant IINA Full Disk Access', async t => {
+  const app = runtime({ preferences: { chromeCookies: true } });
+  t.after(app.cleanup);
+  chromeExec(app, { rows: [['subhd.tv', 'sess', 'abc123']], denyInPlace: true, denyCopy: true });
+  const wrapped = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await wrapped(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /完全磁盘访问权限/);
+});
+
+function osascriptExec(app, reply) {
+  const original = app.iina.utils.exec;
+  const seen = [];
+  app.iina.utils.exec = async (binary, args) => {
+    if (binary === '/usr/bin/osascript') {
+      seen.push(Array.from(args));
+      return typeof reply === 'function' ? reply(args) : { status: 0, stdout: JSON.stringify(reply) + '\n', stderr: '' };
+    }
+    return original(binary, args);
+  };
+  return seen;
+}
+
+test('Chrome download asks the user\'s Chrome for the link and skips the direct API', async t => {
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  const seen = osascriptExec(app, { step: 'down', status: 200, body: { success: true, pass: true, url: 'https://dl.subhd.tv/x/subtitle.srt' } });
+  const paths = await app.provider.download(item);
+  assert.equal(fs.readFileSync(paths[0], 'utf8'), SRT);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].slice(2, 4), ['https://subhd.tv/a/Ab12', 'https://subhd.tv']);
+  assert.match(seen[0][1], /starts with \(siteURL & "\/"\)/);
+  assert.match(seen[0][1], /com\.colliderli\.iina" to activate/);
+  assert.ok(!app.calls.some(c => c.binary === '/usr/bin/curl'));
+  assert.equal(app.calls.find(c => c.type === 'download').url, 'https://dl.subhd.tv/x/subtitle.srt');
+});
+
+test('the scripts run in Chrome make the same requests as SubHD\'s page', async t => {
+  const vm = require('node:vm');
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  const seen = osascriptExec(app, { error: 'chrome-not-running' });
+  await app.provider.download(item);
+  const [prepareJS, downJS, fullJS] = seen[0].slice(4, 7);
+  const requests = [];
+  const sandbox = (responses) => ({
+    JSON, Intl,
+    XMLHttpRequest: class {
+      open(method, url, async) { this.request = { method, url, async }; }
+      setRequestHeader(name, value) { this.request.type = value; }
+      send(body) { this.request.body = body; requests.push(this.request); this.status = 200; this.responseText = JSON.stringify(responses.shift()); }
+    },
+  });
+  assert.equal(vm.runInNewContext(prepareJS, sandbox([{ success: true, url: '/down/Ab12' }])), '/down/Ab12');
+  const denied = JSON.parse(vm.runInNewContext(prepareJS, sandbox([{ success: false, msg: 'no' }])));
+  assert.equal(denied.step, 'prepare');
+  const down = JSON.parse(vm.runInNewContext(downJS, sandbox([{ success: true, pass: true, url: 'https://dl.subhd.tv/a.srt' }])));
+  assert.equal(down.body.url, 'https://dl.subhd.tv/a.srt');
+  assert.deepEqual(requests.map(r => [r.method, r.url, r.async]), [
+    ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/prepare-download', false], ['POST', '/api/sub/down', false]]);
+  assert.deepEqual(JSON.parse(requests[0].body), { sid: 'Ab12' });
+  const full = JSON.parse(vm.runInNewContext(fullJS, sandbox([{ success: true, url: '/down/Ab12' }, '<html>', { success: true, pass: true, url: 'https://dl.subhd.tv/b.srt' }])));
+  assert.equal(full.body.url, 'https://dl.subhd.tv/b.srt');
+  assert.deepEqual(requests.slice(3).map(r => [r.method, r.url, r.async]), [
+    ['POST', '/api/sub/prepare-download', false], ['GET', '/down/Ab12', false], ['POST', '/api/sub/down', false]]);
+  assert.equal(JSON.parse(requests[5].body).sid, 'Ab12');
+  const body = JSON.parse(requests[2].body);
+  assert.equal(body.sid, 'Ab12');
+  assert.equal(body.turnstileToken, '');
+  assert.equal(typeof body.timeZone, 'string');
+});
+
+test('if Chrome is unavailable the direct download still works', async t => {
+  const app = runtime({ preferences: { chromeDownload: true } });
+  t.after(app.cleanup);
+  osascriptExec(app, { error: 'chrome-not-running' });
+  const paths = await app.provider.download(item);
+  assert.equal(fs.readFileSync(paths[0], 'utf8'), SRT);
+});
+
+test('Chrome setup problems are reported when the direct download is also blocked', async t => {
+  for (const [reply, pattern] of [
+    [() => ({ status: 1, stdout: '', stderr: 'execution error: Not authorized to send Apple events to Google Chrome. (-1743)' }), /自动化/],
+    [() => ({ status: 1, stdout: '', stderr: 'execution error: Google Chrome got an error: Executing JavaScript through AppleScript is turned off. (12)' }), /允许 Apple 事件中的 JavaScript/],
+    [{ error: 'chrome-not-running' }, /Chrome 没有运行/],
+    [{ step: 'down', status: 200, body: { success: false, wechatRequired: true } }, /在 Chrome 中重新验证/],
+  ]) {
+    const app = runtime({ preferences: { chromeDownload: true } });
+    t.after(app.cleanup);
+    osascriptExec(app, reply);
+    const wrapped = app.iina.utils.exec;
+    app.iina.utils.exec = async (binary, args) => {
+      const result = await wrapped(binary, args);
+      if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) return { status: 0, stdout: '403', stderr: '' };
+      return result;
+    };
+    await assert.rejects(app.provider.download(item), pattern);
+  }
+});
