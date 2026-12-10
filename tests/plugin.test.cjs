@@ -357,6 +357,44 @@ test('HTML disguised as a subtitle is rejected', async t => {
   await assert.rejects(app.provider.download(item), /不是有效的 SRT/);
 });
 
+test('a verification gate on the download API explains how to finish it in a browser', async t => {
+  for (const [status, body] of [
+    ['403', '{"success":false,"msg":"forbidden"}'],
+    ['200', '{"success":false,"pass":false,"turnstileRequired":true,"msg":"请先完成人机验证"}'],
+    ['200', '{"success":false,"pass":false,"wechatRequired":true,"msg":"请先在公众号验证"}'],
+  ]) {
+    const app = runtime();
+    t.after(app.cleanup);
+    const original = app.iina.utils.exec;
+    app.iina.utils.exec = async (binary, args) => {
+      const result = await original(binary, args);
+      if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/down')) {
+        fs.writeFileSync(args[args.indexOf('--output') + 1], body);
+        return { status: 0, stdout: status, stderr: '' };
+      }
+      return result;
+    };
+    await assert.rejects(app.provider.download(item), error => {
+      assert.match(error.message, /人机验证/);
+      assert.match(error.message, /https:\/\/subhd\.tv\/a\/Ab12/);
+      return true;
+    });
+    assert.equal(app.calls.filter(c => c.type === 'download').length, 0);
+  }
+});
+
+test('other HTTP errors from SubHD requests stay readable', async t => {
+  const app = runtime();
+  t.after(app.cleanup);
+  const original = app.iina.utils.exec;
+  app.iina.utils.exec = async (binary, args) => {
+    const result = await original(binary, args);
+    if (binary === '/usr/bin/curl' && args.at(-1).endsWith('/api/sub/prepare-download')) return { status: 0, stdout: '502', stderr: '' };
+    return result;
+  };
+  await assert.rejects(app.provider.download(item), /HTTP 502/);
+});
+
 test('download URL cannot send requests to arbitrary hosts or downgrade HTTPS', async t => {
   for (const url of ['https://evil.example/file.srt', 'http://dl.subhd.me/file.srt', 'https://dl.subhd.me@evil.example/file.srt']) {
     const app = runtime({ downloadURL: url });

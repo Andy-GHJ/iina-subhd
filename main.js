@@ -468,7 +468,9 @@
     // IINA 1.5's http.post only supports a form dictionary, not a raw JSON
     // body. Use system curl with an isolated anonymous cookie jar, matching
     // SubHD's detail -> prepare -> download-page -> download API sequence.
-    var args = ["--silent", "--show-error", "--fail", "--connect-timeout", "10",
+    // No --fail: SubHD explains verification requirements in the body of 4xx
+    // responses, so read the body and the status code ourselves.
+    var args = ["--silent", "--show-error", "--write-out", "%{http_code}", "--connect-timeout", "10",
       "--max-time", "30", "--proto", "=https", "--user-agent", USER_AGENT,
       "--cookie", session.jar, "--cookie-jar", session.jar,
       "--output", session.root + "/" + output];
@@ -478,11 +480,27 @@
         "--data", JSON.stringify(json));
     }
     args.push("--", absoluteURL(session.site, path));
-    return execute("/usr/bin/curl", args, "SubHD 请求").then(function () {
+    return execute("/usr/bin/curl", args, "SubHD 请求").then(function (result) {
       var text = file.read(session.root + "/" + output, {});
-      if (looksBlocked(text)) throw new Error("SubHD 要求人机验证，请在浏览器打开字幕详情页完成验证后重试。");
+      var status = parseInt(String((result && result.stdout) || "").trim().slice(-3), 10) || 200;
+      if (looksBlocked(text) || verificationRequired(text) || status === 403) {
+        throw new Error(verificationMessage(session));
+      }
+      if (status >= 400) throw new Error("SubHD 返回 HTTP " + status);
       return text;
     });
+  }
+
+  function verificationRequired(text) {
+    try {
+      var data = JSON.parse(text);
+      return !!(data && (data.turnstileRequired || data.wechatRequired));
+    } catch (_) { return false; }
+  }
+
+  function verificationMessage(session) {
+    return "SubHD 现在要求人机验证（Cloudflare 验证或微信公众号验证）才能下载，插件无法自动完成。" +
+      "请在浏览器打开 " + absoluteURL(session.site, session.detailPath) + " 点击“下载字幕文件”完成验证后重试。";
   }
 
   function jsonResponse(text) {
@@ -642,7 +660,7 @@
   function downloadAtSite(site, data, title) {
     var root = utils.resolvePath("@tmp/subhd-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10));
     if (!root) return Promise.reject(new Error("IINA 无法提供插件临时目录"));
-    var session = { site: site, root: root, jar: root + "/cookies.txt" };
+    var session = { site: site, root: root, jar: root + "/cookies.txt", detailPath: data.detailPath };
     var sid;
     var downPath;
     function cleanup() {
