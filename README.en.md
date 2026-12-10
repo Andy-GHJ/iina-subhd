@@ -49,7 +49,7 @@ node --test tests/plugin.test.cjs
 node scripts/package.cjs
 ```
 
-Packages are written to `artifacts/`. Optional live network check: `node tests/verify-live.cjs`.
+Packages are written to `artifacts/`. When a version in `Info.json` without a matching release reaches main, GitHub Actions packages it and publishes the `v<version>` release, using `.github/release-notes/v<version>.md` as notes if present. Optional live network check: `node tests/verify-live.cjs`.
 
 ## License
 
