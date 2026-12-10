@@ -708,8 +708,7 @@
   var CHROME_DIR = "/Library/Application Support/Google/Chrome";
   var chromeKeyCache = null;
 
-  function chromeRows(home, profile, host) {
-    var path = home + CHROME_DIR + "/" + profile + "/Cookies";
+  function chromeRows(path, host) {
     // immutable=1 reads the database even while Chrome holds its lock.
     var uri = "file:" + encodeURI(path).replace(/\?/g, "%3F").replace(/#/g, "%23") + "?immutable=1";
     var hosts = [host, "." + host];
@@ -719,7 +718,10 @@
       "SELECT name, hex(encrypted_value), hex(value), expires_utc FROM cookies WHERE host_key IN ('" +
       hosts.join("','") + "') ORDER BY length(host_key) DESC;";
     return utils.exec("/usr/bin/sqlite3", ["-init", "/dev/null", "-batch", "-noheader", "-separator", "\t", uri, sql]).then(function (result) {
-      if (!result || result.status !== 0) return null;
+      if (!result || result.status !== 0) {
+        console.warn("SubHD 无法读取 Chrome Cookie 数据库 " + path + "：" + String((result && result.stderr) || "").trim().slice(0, 200));
+        return null;
+      }
       var lines = String(result.stdout || "").split(/\r?\n/).filter(Boolean);
       var version = parseInt(lines.shift(), 10) || 0;
       return { version: version, rows: lines.map(function (line) { return line.split("\t"); }) };
@@ -742,13 +744,22 @@
   async function chromeCookies(site) {
     var host = /^https:\/\/([^/:?#]+)/i.exec(site)[1].toLowerCase();
     var home = await homeDirectory();
-    var listing = await utils.exec("/bin/ls", ["-1", home + CHROME_DIR]);
-    if (!listing || listing.status !== 0) throw new Error("没有找到 Chrome 数据目录 " + home + CHROME_DIR);
-    var profiles = String(listing.stdout || "").split(/\r?\n/).filter(function (name) {
-      return name === "Default" || /^Profile \d+$/.test(name);
-    }).sort(function (left, right) { return left === "Default" ? -1 : right === "Default" ? 1 : 0; });
-    for (var index = 0; index < profiles.length; index += 1) {
-      var data = await chromeRows(home, profiles[index], host);
+    // List cookie databases of the Default profile first, then "Profile N".
+    // On failure, report what the system says so the cause is visible.
+    var listing = await utils.exec("/bin/sh", ["-c",
+      'found=0\n' +
+      'for f in "$1"/Default/Cookies "$1"/Default/Network/Cookies "$1"/Profile\\ */Cookies "$1"/Profile\\ */Network/Cookies; do\n' +
+      '  if [ -f "$f" ]; then printf "%s\\n" "$f"; found=1; fi\n' +
+      'done\n' +
+      'if [ "$found" = 0 ]; then /bin/ls -la "$1" >&2; exit 3; fi',
+      "subhd-chrome", home + CHROME_DIR]);
+    if (!listing || listing.status !== 0) {
+      throw new Error("没有找到 Chrome 的 Cookie 数据库（" + home + CHROME_DIR + "）：" +
+        String((listing && listing.stderr) || "").trim().slice(0, 300));
+    }
+    var paths = String(listing.stdout || "").split(/\n/).filter(Boolean);
+    for (var index = 0; index < paths.length; index += 1) {
+      var data = await chromeRows(paths[index], host);
       if (!data || !data.rows.length) continue;
       if (!chromeKeyCache) {
         // macOS asks the user once whether IINA may read this Keychain item.

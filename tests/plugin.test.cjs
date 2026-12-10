@@ -535,7 +535,10 @@ function chromeExec(app, { password = 'peanuts', rows, version = 24, securitySta
   app.iina.utils.exec = async (binary, args) => {
     seen.push({ binary, args: Array.from(args) });
     if (binary === '/bin/sh' && args[1].includes('id -un')) return { status: 0, stdout: '/Users/test user', stderr: '' };
-    if (binary === '/bin/ls') return { status: 0, stdout: 'Default\nProfile 1\nSystem Profile\n', stderr: '' };
+    if (binary === '/bin/sh' && args[2] === 'subhd-chrome') {
+      const dir = args[3];
+      return { status: 0, stdout: `${dir}/Default/Cookies\n${dir}/Profile 1/Cookies\n`, stderr: '' };
+    }
     if (binary === '/usr/bin/sqlite3') {
       const data = args.at(-2).includes('/Default/') ? rows : [];
       return { status: 0, stdout: `${version}\n` + data.map(([host, name, value, expires = 0]) =>
@@ -594,4 +597,23 @@ test('the home directory is found even when IINA runs helpers without HOME', asy
   const result = await nativeExec('/usr/bin/env', ['-i', '/bin/sh', '-c', script]);
   assert.equal(result.status, 0);
   assert.equal(result.stdout, require('node:os').userInfo().homedir);
+});
+
+test('the Chrome profile scan finds Default and numbered profiles, and explains a missing directory', async () => {
+  const os = require('node:os');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const body = script.match(/'found=0\\n' \+[\s\S]*?exit 3; fi'/)[0];
+  const shell = Function('"use strict"; return (' + body + ');')();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome dir '));
+  for (const profile of ['Default', 'Profile 2', 'System Profile']) {
+    fs.mkdirSync(path.join(dir, profile));
+    fs.writeFileSync(path.join(dir, profile, 'Cookies'), '');
+  }
+  const found = await nativeExec('/bin/sh', ['-c', shell, 'subhd-chrome', dir]);
+  assert.equal(found.status, 0);
+  assert.deepEqual(found.stdout.trim().split('\n'), [`${dir}/Default/Cookies`, `${dir}/Profile 2/Cookies`]);
+  const missing = await nativeExec('/bin/sh', ['-c', shell, 'subhd-chrome', path.join(dir, 'nope')]);
+  assert.equal(missing.status, 3);
+  assert.match(missing.stderr, /No such file/);
+  fs.rmSync(dir, { recursive: true });
 });
