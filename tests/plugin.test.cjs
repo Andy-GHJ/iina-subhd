@@ -418,7 +418,7 @@ test('compressed subtitles keep original bytes and handle brackets and shell pun
   assert.equal(fs.readdirSync(path.dirname(paths[0])).filter(name => name.endsWith('.srt')).length, 2);
 });
 
-test('every valid subtitle in an archive is loaded, Chinese first, and invalid members are skipped', async t => {
+test('every valid subtitle in an archive is loaded, bilingual Chinese first, and invalid members are skipped', async t => {
   const app = runtime({ videoName: 'Proxies (2026) 1080p H265 HDR10 iTA EnG Spa AC3 Sub iTA EnG Spa-MIRCrew.mkv',
     downloadURL: 'https://dlus.subhd.me/2026/12/pack.7z' });
   t.after(app.cleanup);
@@ -436,10 +436,10 @@ test('every valid subtitle in an archive is loaded, Chinese first, and invalid m
   const paths = await app.provider.download(item);
   assert.equal(paths.length, 8);
   const stem = app.videoPath.replace(/\.mkv$/, '.subhd.Ab12');
-  // The simplified Chinese SRT is the default track. Language markers from the
+  // The Chinese-English bilingual file is the default track. Language markers from the
   // original names are kept; the file without one gets a number.
   const stemName = path.basename(app.videoPath, '.mkv') + '.subhd.Ab12.';
-  assert.equal(path.basename(paths[0]), stemName + 'Chs.srt');
+  assert.equal(path.basename(paths[0]), stemName + 'Chs&Eng.ass');
   assert.deepEqual([...paths].map(p => path.basename(p).slice(stemName.length).replace(/^\d+\.srt$/, 'N.srt')).sort(), [
     'Chs&Eng.ass', 'Chs&Spa.ass', 'Chs.srt', 'Cht&Eng.ass', 'Cht&Spa.ass', 'Cht.srt', 'N.srt', 'Spa.srt']);
   assert.equal(app.calls.filter(c => c.args && c.args[2] === 'subhd-extract').length, 9);

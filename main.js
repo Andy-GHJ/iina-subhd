@@ -429,8 +429,10 @@
 
   function scoreFilename(filename, extension) {
     var score = extension === "srt" ? 2 : extension === "ass" ? 1 : 0;
-    if (/(?:中英|双语|bilingual|zh[._ -]?en|chs[._ -]?en)/i.test(filename)) {
+    if (/(?:中英|简英|繁英|双语|bilingual|zh[._ &+-]?en|ch[st][._ &+-]?en)/i.test(filename)) {
       score += 12;
+      // Between bilingual versions, prefer simplified over traditional.
+      if (/(?:简|chs|zh[._ -]?(?:cn|hans))/i.test(filename)) score += 1;
     } else if (/(?:简体|简中|chs|zh[._ -]?(?:cn|hans)|chinese)/i.test(filename)) {
       score += 10;
     } else if (/(?:繁体|繁中|cht|zh[._ -]?(?:tw|hant))/i.test(filename)) {
