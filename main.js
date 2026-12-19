@@ -7,6 +7,7 @@
   var DEFAULT_SITE = "https://subhd.tv";
   var DEFAULT_FALLBACK_SITE = "https://subhd.me";
   var SUPPORTED_EXTENSIONS = ["srt", "ass", "ssa", "vtt"];
+  var MAX_ARCHIVE_SUBTITLES = 20;
   var ALLOWED_HOSTS = {
     "subhd.tv": true,
     "www.subhd.tv": true,
@@ -507,10 +508,35 @@
     }
   }
 
+  // Language markers kept from an archive member's name, so that tracks
+  // saved beside the video stay recognizable ("Chs", "Chs&Eng", "中英双语").
+  // Two-letter codes and full names are left out, as "En", "De" or "Italian"
+  // are often title words. When the name has a year, resolution or episode,
+  // only what follows it is read.
+  var LANGUAGE_WORDS = /^(?:chs|cht|chi|chn|gb|big5|eng|spa|jpn|kor|fre|fra|ger|deu|ita|por|rus|tha|vie|ara)$/i;
+  var CHINESE_LANGUAGE = /^[简繁体中英日韩双语文]{2,8}$|^[简繁]$/;
+
+  function languageLabel(name) {
+    var base = String(name || "").split("/").pop().replace(/\.[^.]*$/, "");
+    var anchor = /(?:^|[\s._\-\[\]()【】（）])(?:(?:19|20)\d{2}|\d{3,4}p|S\d{1,2}[ ._-]*E\d{1,3}|E\d{1,3})(?=$|[\s._\-\[\]()【】（）])/i.exec(base);
+    var tail = anchor ? base.slice(anchor.index + anchor[0].length) : base;
+    var found = [];
+    function add(value) { if (found.indexOf(value) === -1) found.push(value); }
+    var region = /(?:^|[^a-z])(zh[-_](?:cn|tw|hk|hans|hant))(?![a-z])/gi;
+    var match;
+    while ((match = region.exec(tail))) add(match[1]);
+    tail.replace(region, " ").split(/[\s._\-\[\]()【】（）]+/).forEach(function (segment) {
+      if (!segment) return;
+      var parts = segment.split(/[&+]/);
+      if (parts.every(function (part) { return LANGUAGE_WORDS.test(part) || CHINESE_LANGUAGE.test(part); })) add(segment);
+    });
+    return found.join(".").slice(0, 40);
+  }
+
   function unpackSubtitle(session, path, extension, title) {
     if (SUPPORTED_EXTENSIONS.indexOf(extension) !== -1) {
       validateSubtitle(path, extension);
-      return Promise.resolve([path]);
+      return Promise.resolve([{ path: path, label: "" }]);
     }
     return execute("/usr/bin/bsdtar", ["-tf", path], "读取字幕压缩包").then(function (result) {
       var candidates = result.stdout.split(/\r?\n/).filter(function (name) {
@@ -523,16 +549,27 @@
         var score = scoreFilename(name, ext) + resultScore({ title: name }, title);
         var episode = episodeInfo(title);
         var candidateEpisode = episodeInfo(name);
-        if (episode) score += candidateEpisode && candidateEpisode.season === episode.season &&
-          candidateEpisode.episode === episode.episode ? 40 : -40;
-        return { name: name, extension: ext, score: score };
+        // For an episode, a season pack only contributes files of that episode.
+        var otherEpisode = !!episode && !(candidateEpisode && candidateEpisode.season === episode.season &&
+          candidateEpisode.episode === episode.episode);
+        return { name: name, extension: ext, score: score, otherEpisode: otherEpisode };
       }).sort(function (left, right) { return right.score - left.score; });
       if (!candidates.length) throw new Error("压缩包中没有 SRT、ASS、SSA 或 VTT 字幕");
-      function tryFile(index, lastError) {
-        if (index >= Math.min(candidates.length, 8)) throw lastError || new Error("压缩包中没有可加载的中文字幕");
+      candidates = candidates.filter(function (candidate) { return !candidate.otherEpisode; })
+        .slice(0, MAX_ARCHIVE_SUBTITLES);
+      // Load every valid subtitle, best first: IINA adds each as a track
+      // and the first one is the one the user sees by default.
+      var loaded = [];
+      var lastError = null;
+      function extract(index) {
+        if (index >= candidates.length) {
+          if (loaded.length) return loaded;
+          throw lastError || new Error("压缩包中没有可加载的字幕");
+        }
         var candidate = candidates[index];
-        if (candidate.score < -10) return tryFile(index + 1, lastError);
-        var target = session.root + "/" + safeFilename(candidate.name) + "." + candidate.extension;
+        // The index keeps temporary names unique even when two members
+        // differ only in characters safeFilename replaces.
+        var target = session.root + "/" + (index + 1) + "-" + safeFilename(candidate.name) + "." + candidate.extension;
         // bsdtar treats member arguments as patterns. Escape metacharacters,
         // including brackets common in Chinese filenames. Shell code is
         // constant; all paths are passed as positional arguments.
@@ -540,10 +577,13 @@
         return execute("/bin/sh", ["-c", 'ulimit -f 65536; exec /usr/bin/bsdtar -xOf "$1" -- "$2" > "$3"',
           "subhd-extract", path, pattern, target], "解压字幕").then(function () {
           validateSubtitle(target, candidate.extension);
-          return [target];
-        }).catch(function (error) { return tryFile(index + 1, error); });
+          loaded.push({ path: target, label: languageLabel(candidate.name) });
+        }).catch(function (error) {
+          console.warn("SubHD 跳过压缩包中的 " + candidate.name + "：" + errorMessage(error));
+          lastError = error;
+        }).then(function () { return extract(index + 1); });
       }
-      return tryFile(0, null);
+      return extract(0);
     });
   }
 
@@ -565,16 +605,25 @@
     };
   }
 
-  async function saveSubtitlesBesideVideo(paths, video, data) {
+  // Names are <video>.subhd.<sid>[.<language>|.<n>].<ext>: the language
+  // marker from the original file name when there is one, otherwise a
+  // number when several subtitles come from one download.
+  async function saveSubtitlesBesideVideo(subtitles, video, data) {
+    var paths = subtitles.map(function (item) { return item.path; });
     if (!/^file:\/\//i.test(video.url)) return paths;
     try {
       if (!video.path) throw new Error("无法确定影片的本地文件路径");
       var stem = video.path.replace(/\.[^/.]+$/, "") + ".subhd." + subtitleID("", data.detailPath);
       var saved = [];
+      var used = {};
       for (var index = 0; index < paths.length; index += 1) {
         var extension = /\.(srt|ass|ssa|vtt)$/i.exec(paths[index]);
         if (!extension) throw new Error("无法确定字幕格式");
-        var prefix = stem + (paths.length > 1 ? "." + (index + 1) : "");
+        var label = subtitles[index].label;
+        var prefix = stem + (label ? "." + label : paths.length > 1 ? "." + (index + 1) : "");
+        var key = (prefix + "." + extension[1]).toLowerCase();
+        if (used[key]) prefix += "." + (index + 1);
+        used[(prefix + "." + extension[1]).toLowerCase()] = true;
         var target;
         for (var attempt = 0; attempt < 100; attempt += 1) {
           target = prefix + (attempt ? "." + attempt : "") + "." + extension[1].toLowerCase();
