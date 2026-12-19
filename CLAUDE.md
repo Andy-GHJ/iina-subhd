@@ -15,7 +15,7 @@ node --check main.js                      # syntax check (CI runs this)
 node --test tests/plugin.test.cjs         # offline regression tests
 node --test --test-name-pattern='Chrome' tests/plugin.test.cjs   # run matching tests only
 node scripts/package.cjs                  # build + verify artifacts/SubHD-<version>.iinaplgz and SHA256SUMS
-node tests/verify-live.cjs [video-filename]  # opt-in check against the real SubHD site (network)
+node tests/verify-live.cjs [video-filename]  # opt-in check against the real SubHD site (network; drives the real Chrome)
 ```
 
 ## Architecture
@@ -29,16 +29,15 @@ node tests/verify-live.cjs [video-filename]  # opt-in check against the real Sub
 `getVideoSearchName` → `searchQueries` builds several cleaned queries from the filename (episode `SxxEyy`, release year, RM4K/Remastered handling) → `fetchSearchResults` follows all result pages via `iina.http.get` → `extractResults` scrapes the HTML cards with regex (no DOM) → rows without explicit Chinese language metadata are dropped, then results are ranked with `resultScore`. If a site looks blocked (`looksBlocked`) or errors, the search retries the whole thing at the next site from `configuredSites()` (the `baseURL` and `fallbackBaseURL` preferences).
 
 ### Download flow (`downloadSubtitle` → `downloadAtSite`)
-- IINA 1.5's `http.post` cannot send JSON bodies, so SubHD's API sequence is replayed with `/usr/bin/curl` through `utils.exec`, using an isolated cookie jar in a per-download `@tmp` directory (`sessionRequest`). The sequence is: detail page → `/api/sub/prepare-download` → `/down/<sid>` → `/api/sub/down`.
-- Verification gates (Turnstile/WeChat, HTTP 403) become errors with `.verification = true` and a message telling the user how to verify in a browser.
-- There are three opt-in ways to reuse a browser's verified session: a pasted `cookie` preference; `chromeCookies`, which reads Chrome's cookie SQLite DB and decrypts it in pure JS (the SHA1/HMAC/PBKDF2/AES-128-CBC code lives in `main.js`, with the key from the Keychain "Chrome Safe Storage"); and `chromeDownload`, which runs AppleScript `CHROME_APPLESCRIPT` through `osascript` so that Chrome itself calls the API. Cookies must stay limited to SubHD domains and must never appear in command-line arguments or logs. Tests assert this.
-- `validateDownloadURL` restricts download hosts to SubHD/`dl.subhd.*` over HTTPS. When adding a mirror, update both `ALLOWED_HOSTS` in `main.js` and `allowedDomains` in `Info.json`.
+- Downloads go only through the user's Chrome: `chromeDownloadURL` runs AppleScript `CHROME_APPLESCRIPT` through `osascript`, and Chrome makes SubHD's API calls (`/api/sub/prepare-download` → `/down/<sid>` → `/api/sub/down`) with its own verified session, reusing an open SubHD tab or opening a background tab. There is no direct curl fallback and the plugin reads no cookies. `http.download` then fetches the returned file into a per-download `@tmp` directory.
+- Verification gates (Turnstile/WeChat, HTTP 403) become errors with `.verification = true` and a message telling the user to verify in Chrome. Chrome setup problems (not running, Automation permission, "Allow JavaScript from Apple Events") get their own messages.
+- `validateDownloadURL` restricts download hosts to SubHD and `dl.`/`dlus.` SubHD hosts over HTTPS. When adding a mirror or download host, update both `ALLOWED_HOSTS`/the regex in `main.js` and `allowedDomains` in `Info.json`.
 - Archives (zip/rar/7z) are listed and read with `/usr/bin/bsdtar -xOf` into a file. They are never extracted to disk. Member names are glob-escaped and passed as positional `sh` args. Candidates are scored, and episode matching uses season and episode numbers.
 - `saveSubtitlesBesideVideo` copies the result next to a local video as `<stem>.subhd.<sid>[.n].<ext>`. It uses a constant `/bin/sh` script with positional args and noclobber, reuses identical files, and skips symlinks and directories. Video context is captured before any request, because playback may change mid-download.
 - Security pattern used throughout: shell scripts are constant strings and all paths/values are passed as positional arguments, never interpolated.
 
 ### Tests
-`tests/runtime.cjs` builds a fake `iina` global (http, file, utils.exec, preferences, core/mpv status) and runs `main.js` inside `vm.runInNewContext`. `utils.exec` calls to `/usr/bin/curl` are mocked to simulate SubHD's API. Other binaries (bsdtar, sh, cmp) run natively, which is why tests need macOS. `card()` generates search-result HTML. Tests are behavior-named regressions. Add one per bug fix.
+`tests/runtime.cjs` builds a fake `iina` global (http, file, utils.exec, preferences, core/mpv status) and runs `main.js` inside `vm.runInNewContext`. `utils.exec` calls to `/usr/bin/osascript` are mocked to simulate Chrome's reply (`chromeReply`/`downloadURL` options). Other binaries (bsdtar, sh, cmp) run natively, which is why tests need macOS. `card()` generates search-result HTML. Tests are behavior-named regressions. Add one per bug fix.
 
 ## Releasing
 
