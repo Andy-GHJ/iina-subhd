@@ -31,14 +31,15 @@ If the video directory is not writable, the plugin displays a warning and keeps 
 
 The plugin preferences default to `https://subhd.tv` as the primary site and `https://subhd.me` as the fallback. Leave the fallback empty to disable it.
 
-### When downloads require verification
+### Downloading through Chrome
 
-SubHD sometimes requires a human check or WeChat verification before downloading. Verification lasts about 30 days and applies only to the browser that completed it. First open any SubHD subtitle page in Chrome, click the download button and complete the verification. Then pick either option in the plugin preferences (both can be enabled):
+All downloads go through Chrome: Chrome fetches the download link with its own session. The plugin no longer calls SubHD's download API itself and does not read cookies. Before you start:
 
-- **从 Chrome 读取 SubHD 验证** (read SubHD verification from Chrome): the plugin reads SubHD-domain cookies from Chrome. Allow IINA under System Settings → Privacy & Security → Full Disk Access and restart IINA. The first time, the Keychain asks about "Chrome Safe Storage"; choose Always Allow.
-- **通过 Chrome 下载** (download through Chrome): Chrome fetches the download link with its own session, so no Full Disk Access is needed. Chrome must be running with View → Developer → Allow JavaScript from Apple Events turned on, and IINA must be allowed to control Chrome when asked. Without an open SubHD tab, Chrome briefly opens one and closes it afterwards.
+- Chrome must be running with View → Developer → Allow JavaScript from Apple Events turned on.
+- The first time, macOS asks whether IINA may control Google Chrome; allow it.
+- SubHD sometimes requires a human check or WeChat verification. Verification lasts about 30 days and applies only to the browser that completed it: open any SubHD subtitle page in Chrome, click the download button, complete the verification and retry.
 
-The plugin reads only SubHD-domain cookies, uses them only for that download, and never stores or logs them. You can also paste a verified browser's SubHD cookie into the preferences.
+If a SubHD tab is already open, the download runs there in the background; otherwise Chrome briefly opens a tab and closes it afterwards.
 
 ## Development
 

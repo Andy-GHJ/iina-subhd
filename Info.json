@@ -1,7 +1,7 @@
 {
   "name": "SubHD 中文字幕",
   "identifier": "com.codex.iina.subhd",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "description": "在 IINA 在线字幕搜索中查找并加载 SubHD 中文字幕。",
   "author": {
     "name": "Andy-GHJ",
@@ -30,7 +30,13 @@
     "dl.subhdtw.com",
     "dl.subhd.one",
     "dl.subhd.top",
-    "dl.subhd.cc"
+    "dl.subhd.cc",
+    "dlus.subhd.tv",
+    "dlus.subhd.me",
+    "dlus.subhdtw.com",
+    "dlus.subhd.one",
+    "dlus.subhd.top",
+    "dlus.subhd.cc"
   ],
   "subtitleProviders": [
     {
@@ -41,11 +47,8 @@
   "preferencesPage": "preferences.html",
   "preferenceDefaults": {
     "baseURL": "https://subhd.tv",
-    "fallbackBaseURL": "https://subhd.me",
-    "cookie": "",
-    "chromeCookies": false,
-    "chromeDownload": false
+    "fallbackBaseURL": "https://subhd.me"
   },
   "ghRepo": "Andy-GHJ/iina-subhd",
-  "ghVersion": 16
+  "ghVersion": 17
 }

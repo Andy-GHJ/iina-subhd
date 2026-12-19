@@ -70,18 +70,12 @@ function runtime(options = {}) {
         args = Array.from(args);
         calls.push({ type: 'exec', binary, args });
         if (options.exec) return options.exec(binary, args);
-        if (binary !== '/usr/bin/curl') return nativeExec(binary, args);
-        const url = args.at(-1);
-        const body = args.includes('--data') ? JSON.parse(args[args.indexOf('--data') + 1]) : null;
-        const sid = body?.sid || 'Ab12';
-        let contents;
-        if (url.endsWith('/api/sub/prepare-download')) contents = { success: true, url: `/down/${sid}` };
-        else if (url.endsWith('/api/sub/down')) contents = {
+        if (binary !== '/usr/bin/osascript') return nativeExec(binary, args);
+        // Simulate Chrome running SubHD's download requests with a verified session.
+        const reply = options.chromeReply || { step: 'down', status: 200, body: {
           success: true, pass: true, url: options.downloadURL || `https://dl.subhd.me/subtitle.${options.archive ? 'zip' : 'srt'}`,
-        };
-        else contents = '<button data-sid="Ab12"></button><script src="/cloudflare-static/email-decode.min.js"></script>';
-        fs.writeFileSync(args[args.indexOf('--output') + 1], typeof contents === 'string' ? contents : JSON.stringify(contents));
-        return { status: 0, stdout: '', stderr: '' };
+        } };
+        return { status: 0, stdout: JSON.stringify(reply) + '\n', stderr: '' };
       },
     },
   };
