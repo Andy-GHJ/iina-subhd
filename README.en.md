@@ -25,7 +25,7 @@ Alternatively, download the `.iinaplgz` package from [Releases](https://github.c
 1. Select **SubHD 中文字幕** as the online subtitle provider in IINA's subtitle settings.
 2. Start playback, open the online subtitle search, and select a matching subtitle to download.
 
-For local videos, subtitles are automatically saved beside the video, for example `Movie.mkv` and `Movie.subhd.Ab12.srt`, preserving the original format and encoding. Identical files are reused; conflicting files get a numbered suffix instead of being overwritten. Enable IINA's subtitle auto-loading option that matches subtitles containing the video filename to load them when reopening the video.
+For local videos, subtitles are automatically saved beside the video, for example `Movie.mkv` and `Movie.subhd.Ab12.srt`, preserving the original format and encoding. Every valid subtitle in an archive is loaded (for an episode, only that episode), with Chinese-English bilingual subtitles (simplified first) as the default track. A language marker in the original file name is kept, for example `Movie.subhd.Ab12.Chs&Eng.ass`; files without one are numbered. Identical files are reused; conflicting files get a numbered suffix instead of being overwritten. Enable IINA's subtitle auto-loading option that matches subtitles containing the video filename to load them when reopening the video.
 
 If the video directory is not writable, the plugin displays a warning and keeps using the temporary subtitle for the current session. Online videos also use temporary subtitles.
 

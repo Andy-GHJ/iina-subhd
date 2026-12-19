@@ -410,8 +410,39 @@ test('compressed subtitles keep original bytes and handle brackets and shell pun
   assert.equal(packed.status, 0);
   app.iina.http.download = async (_, dest) => fs.copyFileSync(archive, dest);
   const paths = await app.provider.download(item);
+  assert.equal(paths.length, 2);
+  assert.equal(path.basename(paths[0]), path.basename(app.videoPath).replace(/\.[^.]+$/, '.subhd.Ab12.简体.chs.srt'));
+  assert.equal(path.basename(paths[1]), path.basename(app.videoPath).replace(/\.[^.]+$/, '.subhd.Ab12.eng.srt'));
   assert.deepEqual(fs.readFileSync(paths[0]), bytes);
-  assert.equal(fs.readdirSync(path.dirname(paths[0])).filter(name => name.endsWith('.srt')).length, 1);
+  assert.equal(fs.readFileSync(paths[1], 'utf8'), SRT.replace('中文字幕', 'English'));
+  assert.equal(fs.readdirSync(path.dirname(paths[0])).filter(name => name.endsWith('.srt')).length, 2);
+});
+
+test('every valid subtitle in an archive is loaded, bilingual Chinese first, and invalid members are skipped', async t => {
+  const app = runtime({ videoName: 'Proxies (2026) 1080p H265 HDR10 iTA EnG Spa AC3 Sub iTA EnG Spa-MIRCrew.mkv',
+    downloadURL: 'https://dlus.subhd.me/2026/12/pack.7z' });
+  t.after(app.cleanup);
+  const source = path.join(app.root, 'pack');
+  fs.mkdirSync(source);
+  const base = 'En.Nombre.De.Otro.2026.1080p.WEBRip.5.1-WORLD';
+  const ass = '[Script Info]\nTitle: x\n[Events]\n';
+  const members = { '.srt': SRT, '-Spa.srt': SRT, '-Cht.srt': SRT, '-Chs.srt': SRT,
+    '.Chs&Spa.ass': ass, '.Chs&Eng.ass': ass, '.Cht&Eng.ass': ass, '.Cht&Spa.ass': ass };
+  for (const [suffix, text] of Object.entries(members)) fs.writeFileSync(path.join(source, base + suffix), text);
+  fs.writeFileSync(path.join(source, 'broken.srt'), '<html>not a subtitle</html>');
+  const archive = path.join(app.root, 'pack.7z');
+  assert.equal((await nativeExec('/usr/bin/bsdtar', ['--format', '7zip', '-cf', archive, '-C', source, '.'])).status, 0);
+  app.iina.http.download = async (_, dest) => fs.copyFileSync(archive, dest);
+  const paths = await app.provider.download(item);
+  assert.equal(paths.length, 8);
+  const stem = app.videoPath.replace(/\.mkv$/, '.subhd.Ab12');
+  // The Chinese-English bilingual file is the default track. Language markers from the
+  // original names are kept; the file without one gets a number.
+  const stemName = path.basename(app.videoPath, '.mkv') + '.subhd.Ab12.';
+  assert.equal(path.basename(paths[0]), stemName + 'Chs&Eng.ass');
+  assert.deepEqual([...paths].map(p => path.basename(p).slice(stemName.length).replace(/^\d+\.srt$/, 'N.srt')).sort(), [
+    'Chs&Eng.ass', 'Chs&Spa.ass', 'Chs.srt', 'Cht&Eng.ass', 'Cht&Spa.ass', 'Cht.srt', 'N.srt', 'Spa.srt']);
+  assert.equal(app.calls.filter(c => c.args && c.args[2] === 'subhd-extract').length, 9);
 });
 
 test('archive episode matching compares season and episode numbers across separators and padding', async t => {
@@ -444,7 +475,7 @@ test('an archive containing only another episode is still rejected', async t => 
   const archive = path.join(app.root, 'episodes.zip');
   assert.equal((await nativeExec('/usr/bin/bsdtar', ['--format', 'zip', '-cf', archive, '-C', source, '.'])).status, 0);
   app.iina.http.download = async (_, dest) => fs.copyFileSync(archive, dest);
-  await assert.rejects(app.provider.download(item), /没有可加载的中文字幕/);
+  await assert.rejects(app.provider.download(item), /没有可加载的字幕/);
 });
 
 test('switching movies mid-download keeps archive matching and saving tied to the original video', async t => {
@@ -462,9 +493,41 @@ test('switching movies mid-download keeps archive matching and saving tied to th
     app.iina.core.status.url = pathToFileURL(nextVideo).href;
   };
   const [saved] = await app.provider.download(item);
-  assert.equal(saved, app.videoPath.replace(/\.mkv$/, '.subhd.Ab12.srt'));
+  assert.equal(saved, app.videoPath.replace(/\.mkv$/, '.subhd.Ab12.chs.srt'));
   assert.equal(fs.readFileSync(saved, 'utf8'), SRT);
-  assert.equal(fs.existsSync(nextVideo.replace(/\.mkv$/, '.subhd.Ab12.srt')), false);
+  assert.equal(fs.existsSync(nextVideo.replace(/\.mkv$/, '.subhd.Ab12.chs.srt')), false);
+});
+
+test('two subtitles with the same language marker do not overwrite each other', async t => {
+  const app = runtime({ downloadURL: 'https://dl.subhd.me/pack.zip' });
+  t.after(app.cleanup);
+  const source = path.join(app.root, 'pack');
+  fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'A.Movie.chs.srt'), SRT);
+  fs.writeFileSync(path.join(source, 'B.Movie.chs.srt'), SRT.replace('中文字幕', '另一版'));
+  const archive = path.join(app.root, 'pack.zip');
+  assert.equal((await nativeExec('/usr/bin/bsdtar', ['--format', 'zip', '-cf', archive, '-C', source, '.'])).status, 0);
+  app.iina.http.download = async (_, dest) => fs.copyFileSync(archive, dest);
+  const paths = await app.provider.download(item);
+  assert.equal(new Set(paths).size, 2);
+  assert.deepEqual([...paths].map(p => fs.readFileSync(p, 'utf8')).sort(), [SRT, SRT.replace('中文字幕', '另一版')].sort());
+  assert.ok(paths.every(p => /\.subhd\.Ab12\.chs(?:\.2)?\.srt$/.test(p)));
+});
+
+test('language markers come from after the title, so title words are not mistaken for languages', async t => {
+  const app = runtime({ videoName: 'The.Italian.Job.2003.1080p.mkv', downloadURL: 'https://dl.subhd.me/pack.zip' });
+  t.after(app.cleanup);
+  const source = path.join(app.root, 'pack');
+  fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'The.Italian.Job.2003.chs.srt'), SRT);
+  fs.writeFileSync(path.join(source, 'The.Italian.Job.2003.zh-TW.srt'), SRT.replace('中文字幕', '繁體'));
+  fs.writeFileSync(path.join(source, '[中英双语]The Italian Job.srt'), SRT.replace('中文字幕', '中英'));
+  const archive = path.join(app.root, 'pack.zip');
+  assert.equal((await nativeExec('/usr/bin/bsdtar', ['--format', 'zip', '-cf', archive, '-C', source, '.'])).status, 0);
+  app.iina.http.download = async (_, dest) => fs.copyFileSync(archive, dest);
+  const paths = await app.provider.download(item);
+  assert.deepEqual([...paths].map(p => path.basename(p).replace('The.Italian.Job.2003.1080p.subhd.Ab12.', '')).sort(),
+    ['chs.srt', 'zh-TW.srt', '中英双语.srt']);
 });
 
 test('preferences page declares UTF-8 so IINA does not render Chinese text as mojibake', () => {
