@@ -262,6 +262,18 @@ test('bracketed titles, bracketed years and episodes produce clean queries', asy
   }
 });
 
+test('a bracketed title is never reduced to a bare number', async t => {
+  for (const [name, expected] of [
+    ['[REC].2007.1080p.mkv', ['[REC] 2007', '[REC]', '[REC].2007.1080p']],
+    ['[REC] 2 (2009) 1080p.mkv', ['[REC] 2', '[REC] 2 (2009)', '[REC] 2 (2009) 1080p']],
+  ]) {
+    const app = runtime({ videoName: name });
+    t.after(app.cleanup);
+    await app.provider.search();
+    assert.deepEqual(app.calls.map(call => decodeURIComponent(call.url.split('/search/')[1])), expected);
+  }
+});
+
 test('search terms stay within SubHD\'s 100 character limit, beyond which it returns 404', async t => {
   for (const title of ['Long Movie Name '.repeat(12), 'a'.repeat(99) + '😀'.repeat(10)]) {
     const app = runtime({ status: { url: 'https://example.com/v', title }, get: url =>

@@ -365,9 +365,10 @@
     return { stem: stem, end: end, year: year };
   }
 
-  // "[Group] Movie" -> "Movie". A name that is only a bracket group is kept.
+  // "[Group] Movie" -> "Movie". The brackets are kept when only a number or
+  // nothing would remain, as they are then the title ("[REC] 2", "[REC] 2007").
   function withoutGroup(value) {
-    return value.replace(/^\s*\[[^\]]*\][ ._-]*(?=[^ ._-])/, "");
+    return value.replace(/^\s*\[[^\]]*\][ ._-]*(?=.*[^\d ._()\[\]-])/, "");
   }
 
   function searchQueries(title) {
