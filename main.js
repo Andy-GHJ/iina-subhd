@@ -8,6 +8,8 @@
   var DEFAULT_FALLBACK_SITE = "https://subhd.me";
   var SUPPORTED_EXTENSIONS = ["srt", "ass", "ssa", "vtt"];
   var MAX_ARCHIVE_SUBTITLES = 20;
+  // SubHD answers longer search terms with HTTP 404.
+  var MAX_QUERY_LENGTH = 100;
   var ALLOWED_HOSTS = {
     "subhd.tv": true,
     "www.subhd.tv": true,
@@ -328,7 +330,7 @@
     return String(name || "")
       .replace(/\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|ts|m2ts|webm)$/i, "")
       .replace(/_/g, " ")
-      .replace(/\b(?:2160p|1080p|720p|576p|480p|4k|8k|blu[ ._-]?ray|bdrip|brrip|web[ ._-]?dl|web[ ._-]?rip|hdtv|hdrip|remux|remastered|rm4k|x264|x265|h[ ._-]?264|h[ ._-]?265|hevc|av1|aac|dts|truehd|ddp?\d?(?:\.\d)?|proper|repack)\b/gi, " ")
+      .replace(/\b(?:2160p|1080p|720p|576p|480p|4k|8k|uhd|blu[ ._-]?ray|bdrip|brrip|web[ ._-]?dl|web[ ._-]?rip|hdtv|hdrip|remux|remastered|rm4k|x264|x265|h[ ._-]?264|h[ ._-]?265|hevc|av1|aac|dts|truehd|ddp?\d?(?:\.\d)?|proper|repack)\b/gi, " ")
       .replace(/[._]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -344,7 +346,7 @@
 
   function releaseInfo(name) {
     var stem = String(name || "").replace(/\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|ts|m2ts|webm)$/i, "");
-    var quality = /(?:^|[ ._\[(\-])(?:2160p|1080p|720p|576p|480p|4k|8k|blu[ ._-]?ray|bdrip|brrip|web[ ._-]?dl|web[ ._-]?rip|hdtv|hdrip|remux|remastered|rm4k|x264|x265|hevc|av1)(?=$|[^a-z0-9])/i.exec(stem);
+    var quality = /(?:^|[ ._\[(\-])(?:2160p|1080p|720p|576p|480p|4k|8k|uhd|blu[ ._-]?ray|bdrip|brrip|web[ ._-]?dl|web[ ._-]?rip|hdtv|hdrip|remux|remastered|rm4k|x264|x265|hevc|av1)(?=$|[^a-z0-9])/i.exec(stem);
     var end = quality ? quality.index : stem.length;
     var titlePart = stem.slice(0, end);
     var years = [];
@@ -356,30 +358,44 @@
     var year = years.length ? years[years.length - 1] : null;
     if (year && (!cleanQuery(titlePart.slice(0, year.start)) ||
         Number(year.value) > new Date().getFullYear() + 1 ||
-        /[^ ._\[\]()\-]/.test(titlePart.slice(year.index + 4)))) year = null;
+        // "(2012) (Extended" is still a release year: a new bracket group follows it.
+        (/[^ ._\[\]()\-]/.test(titlePart.slice(year.index + 4)) &&
+          !/^[)\]][ ._-]*[\[(]/.test(titlePart.slice(year.index + 4))))) year = null;
     if (year) year.ambiguous = years.length === 1 && !/[\[(]/.test(titlePart.charAt(year.index - 1));
     return { stem: stem, end: end, year: year };
+  }
+
+  // "[Group] Movie" -> "Movie". The brackets are kept when only a number or
+  // nothing would remain, as they are then the title ("[REC] 2", "[REC] 2007").
+  function withoutGroup(value) {
+    return value.replace(/^\s*\[[^\]]*\][ ._-]*(?=.*[^\d ._()\[\]-])/, "");
   }
 
   function searchQueries(title) {
     var queries = [];
     function add(value) {
-      value = value.trim();
+      // Do not cut an emoji in half: encodeURIComponent rejects lone surrogates.
+      value = value.trim().slice(0, MAX_QUERY_LENGTH).replace(/[\ud800-\udbff]$/, "").trim();
       if (value && !queries.some(function (query) { return query.toLowerCase() === value.toLowerCase(); })) {
         queries.push(value);
       }
+    }
+    // Try the bracketed text first, as it can be the title itself ("[REC] 2").
+    function addTitle(value) {
+      add(cleanQuery(value));
+      add(cleanQuery(withoutGroup(value)));
     }
     var release = releaseInfo(title);
     var stem = release.stem;
     var episode = episodeInfo(stem);
     if (episode) {
-      add(cleanQuery(stem.slice(0, episode.index + episode.length)));
+      addTitle(stem.slice(0, episode.index + episode.length));
     } else {
       // With two numbers, the final release year follows the numeric title.
       // A single unbracketed year may itself be part of the title: try the
       // complete title first, and only broaden if it returns no Chinese rows.
-      if (!release.year || release.year.ambiguous) add(cleanQuery(stem.slice(0, release.end)));
-      if (release.year) add(cleanQuery(stem.slice(0, release.year.start)));
+      if (!release.year || release.year.ambiguous) addTitle(stem.slice(0, release.end));
+      if (release.year) addTitle(stem.slice(0, release.year.start));
     }
     add(cleanQuery(stem));
     add(stem);
@@ -390,7 +406,9 @@
     var year = releaseInfo(title).year;
     var score = year && record.title.indexOf(year.value) !== -1 ? 10 : 0;
     var query = searchQueries(title)[0];
-    if (query && cleanQuery(record.title).toLowerCase().indexOf(query.toLowerCase()) !== -1) score += 40;
+    var recordTitle = cleanQuery(record.title).toLowerCase();
+    if (query && (recordTitle.indexOf(query.toLowerCase()) !== -1 ||
+        recordTitle.indexOf(withoutGroup(query).toLowerCase()) !== -1)) score += 40;
     var part = /\b(?:vol(?:ume)?|part)[ ._-]*(\d+)\b/i.exec(title);
     var resultPart = /\b(?:vol(?:ume)?|part)[ ._-]*(\d+)\b/i.exec(record.title);
     if (part && resultPart) {

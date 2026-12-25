@@ -237,6 +237,54 @@ test('episode identifiers and numeric movie titles survive filename cleanup', as
   }
 });
 
+test('a release group and UHD tags do not hide the movie title', async t => {
+  const name = '[Anime Land] Nameless Gangster - Rules of the Time (2012) (UHD BDRip 1080p AV1 HDR10 EAC3) KOREAN [A2925789].mkv';
+  const query = 'Nameless Gangster - Rules of the Time';
+  const app = runtime({ videoName: name, get: url => ({ statusCode: 200, text:
+    decodeURIComponent(url.split('/search/')[1]) === query ? card() : '' }) });
+  t.after(app.cleanup);
+  assert.equal((await app.provider.search()).length, 1);
+  assert.deepEqual(app.calls.map(call => decodeURIComponent(call.url.split('/search/')[1])), ['[Anime Land] ' + query, query]);
+});
+
+test('bracketed titles, bracketed years and episodes produce clean queries', async t => {
+  for (const [name, expected] of [
+    ['[REC].2007.1080p.mkv', '[REC] 2007'],
+    ['Movie (2012) (Extended 1080p).mkv', 'Movie'],
+    ['Movie.2012.UHD.BluRay.2160p.mkv', 'Movie 2012'],
+    ['[Group] Show S01E02 1080p.mkv', 'Show S01E02'],
+  ]) {
+    const app = runtime({ videoName: name });
+    t.after(app.cleanup);
+    await app.provider.search();
+    const queries = app.calls.map(call => decodeURIComponent(call.url.split('/search/')[1]));
+    assert.ok(queries.slice(0, 2).includes(expected), name + ': ' + queries.join(' | '));
+  }
+});
+
+test('a bracketed title is never reduced to a bare number', async t => {
+  for (const [name, expected] of [
+    ['[REC].2007.1080p.mkv', ['[REC] 2007', '[REC]', '[REC].2007.1080p']],
+    ['[REC] 2 (2009) 1080p.mkv', ['[REC] 2', '[REC] 2 (2009)', '[REC] 2 (2009) 1080p']],
+  ]) {
+    const app = runtime({ videoName: name });
+    t.after(app.cleanup);
+    await app.provider.search();
+    assert.deepEqual(app.calls.map(call => decodeURIComponent(call.url.split('/search/')[1])), expected);
+  }
+});
+
+test('search terms stay within SubHD\'s 100 character limit, beyond which it returns 404', async t => {
+  for (const title of ['Long Movie Name '.repeat(12), 'a'.repeat(99) + '😀'.repeat(10)]) {
+    const app = runtime({ status: { url: 'https://example.com/v', title }, get: url =>
+      decodeURIComponent(url.split('/search/')[1]).length > 100
+        ? Promise.reject({ statusCode: 404, reason: 'not found' }) : { statusCode: 200, text: '' } });
+    t.after(app.cleanup);
+    assert.equal((await app.provider.search()).length, 0);
+    assert.ok(app.calls.length > 0);
+  }
+});
+
 test('missing video information rejects asynchronously as required by IINA', async t => {
   const app = runtime({ status: { url: '', title: '' } });
   t.after(app.cleanup);
